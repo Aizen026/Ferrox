@@ -1,0 +1,6 @@
+{
+  "name": "Ferrox",
+  "description": "Clean native Android file manager and archive utility with ZArchiver-class compression, archive browsing, checksum inspection, and Rust core architecture.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
