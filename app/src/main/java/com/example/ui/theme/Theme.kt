@@ -3,6 +3,7 @@ package com.example.ui.theme
 import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
@@ -12,6 +13,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import com.example.model.AccentPalette
 import com.example.model.ThemeMode
 
 private val FerroxDarkColorScheme = darkColorScheme(
@@ -74,6 +76,56 @@ private val FerroxLightColorScheme = lightColorScheme(
     errorContainer = ErrorContainerLight
 )
 
+private fun buildColorScheme(isDark: Boolean, palette: AccentPalette): ColorScheme {
+    val base = if (isDark) FerroxDarkColorScheme else FerroxLightColorScheme
+    return when (palette) {
+        AccentPalette.COPPER -> base
+        AccentPalette.EMERALD -> if (isDark) {
+            base.copy(
+                primary = EmeraldPrimaryDark,
+                onPrimary = OnEmeraldDark,
+                primaryContainer = EmeraldContainerDark,
+                onPrimaryContainer = OnEmeraldContainerDark
+            )
+        } else {
+            base.copy(
+                primary = EmeraldPrimaryLight,
+                onPrimary = OnCopperLight,
+                primaryContainer = EmeraldContainerLight,
+                onPrimaryContainer = OnEmeraldContainerLight
+            )
+        }
+        AccentPalette.COBALT -> if (isDark) {
+            base.copy(
+                primary = CobaltPrimaryDark,
+                onPrimary = OnCobaltDark,
+                primaryContainer = CobaltContainerDark,
+                onPrimaryContainer = OnCobaltContainerDark
+            )
+        } else {
+            base.copy(
+                primary = CobaltPrimaryLight,
+                onPrimary = OnCopperLight,
+                primaryContainer = CobaltContainerLight,
+                onPrimaryContainer = OnCobaltContainerLight
+            )
+        }
+        AccentPalette.OLED_BLACK -> if (isDark) {
+            base.copy(
+                background = OledBackgroundDark,
+                surface = OledBackgroundDark,
+                surfaceContainerLowest = OledSurfaceContainerLowest,
+                surfaceContainerLow = OledSurfaceContainerLow,
+                surfaceContainer = OledSurfaceContainer,
+                surfaceContainerHigh = OledSurfaceContainerHigh,
+                surfaceContainerHighest = OledSurfaceContainerHighest
+            )
+        } else {
+            base
+        }
+    }
+}
+
 val FerroxShapes = Shapes(
     extraSmall = RoundedCornerShape(6.dp),
     small = RoundedCornerShape(10.dp),
@@ -85,12 +137,14 @@ val FerroxShapes = Shapes(
 @Composable
 fun FerroxTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
+    accentPalette: AccentPalette = AccentPalette.COPPER,
     content: @Composable () -> Unit
 ) {
-    val isDark = when (themeMode) {
-        ThemeMode.SYSTEM -> isSystemInDarkTheme()
-        ThemeMode.LIGHT -> false
-        ThemeMode.DARK -> true
+    val isDark = when {
+        accentPalette == AccentPalette.OLED_BLACK && themeMode != ThemeMode.LIGHT -> true
+        themeMode == ThemeMode.SYSTEM -> isSystemInDarkTheme()
+        themeMode == ThemeMode.LIGHT -> false
+        else -> true
     }
 
     val view = LocalView.current
@@ -106,7 +160,7 @@ fun FerroxTheme(
     }
 
     MaterialTheme(
-        colorScheme = if (isDark) FerroxDarkColorScheme else FerroxLightColorScheme,
+        colorScheme = buildColorScheme(isDark = isDark, palette = accentPalette),
         typography = FerroxTypography,
         shapes = FerroxShapes,
         content = content

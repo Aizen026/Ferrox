@@ -108,10 +108,13 @@ fun ArchivesHubScreen(
             listOf(
                 ArchiveFormat.ZIP,
                 ArchiveFormat.SEVEN_Z,
+                ArchiveFormat.RAR,
+                ArchiveFormat.TAR_ZST,
                 ArchiveFormat.TAR_GZ,
                 ArchiveFormat.TAR_BZ2,
                 ArchiveFormat.TAR_XZ,
                 ArchiveFormat.TAR,
+                ArchiveFormat.ZSTD,
                 ArchiveFormat.GZIP,
                 ArchiveFormat.BZIP2,
                 ArchiveFormat.XZ,

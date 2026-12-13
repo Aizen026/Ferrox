@@ -55,6 +55,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.engine.FileSystemEngine
+import com.example.model.ArchiveFormat
 import com.example.model.FileItem
 import com.example.ui.components.ArchiveActionsSheet
 import com.example.ui.components.ArchivePasswordDialog
@@ -65,14 +66,18 @@ import com.example.ui.components.DirectoryPickerDialog
 import com.example.ui.components.FileActionsSheet
 import com.example.ui.components.SingleTextInputDialog
 import com.example.ui.components.SortOptionsSheet
+import com.example.ui.screens.ApkInspectorSheet
 import com.example.ui.screens.ArchiveBrowserScreen
 import com.example.ui.screens.ArchivesHubScreen
+import com.example.ui.screens.CleanerScreen
 import com.example.ui.screens.FileBrowserScreen
 import com.example.ui.screens.FileViewerOverlay
+import com.example.ui.screens.LanTransferScreen
 import com.example.ui.screens.PropertiesAndChecksumSheet
 import com.example.ui.screens.SafTreeBrowserScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StorageAnalyzerScreen
+import com.example.ui.screens.TrashManagerScreen
 import com.example.ui.theme.FerroxTheme
 import com.example.viewmodel.FerroxTab
 import com.example.viewmodel.FerroxViewModel
@@ -219,7 +224,10 @@ fun FerroxRootApp(viewModel: FerroxViewModel) {
 
     val openInternalViewerForFile: (FileItem) -> Unit = { item ->
         when {
+            FileSystemEngine.isPdfPreviewable(item.name) -> viewModel.openPdfViewer(item.file)
             FileSystemEngine.isImagePreviewable(item.name) -> viewModel.openImageViewer(item.file)
+            FileSystemEngine.isAudioPreviewable(item.name) -> viewModel.openAudioViewer(item.file)
+            FileSystemEngine.isVideoPreviewable(item.name) -> viewModel.openVideoViewer(item.file)
             FileSystemEngine.isTextPreviewable(item.name) -> viewModel.openTextViewer(item.file)
             else -> viewModel.openHexViewer(item.file)
         }
@@ -234,11 +242,16 @@ fun FerroxRootApp(viewModel: FerroxViewModel) {
     }
 
     // Back handling on main browser — disables itself at storage root so Android exits cleanly
-    val canGoUp = remember(uiState.currentDirPath) { viewModel.canNavigateUp() }
+    val canGoUp = uiState.focusedTab.canNavigateUp
+    val hasFullOverlay = uiState.activeViewer != null ||
+        uiState.archiveBrowser != null ||
+        uiState.isTrashOpen ||
+        uiState.isCleanerOpen ||
+        uiState.isLanTransferOpen ||
+        activeSafTreeUri != null
+
     BackHandler(
-        enabled = uiState.activeViewer == null &&
-            uiState.archiveBrowser == null &&
-            activeSafTreeUri == null &&
+        enabled = !hasFullOverlay &&
             (uiState.isSelectionMode || uiState.isSearchActive || uiState.activeTab != FerroxTab.FILES || canGoUp)
     ) {
         when {
@@ -249,7 +262,10 @@ fun FerroxRootApp(viewModel: FerroxViewModel) {
         }
     }
 
-    FerroxTheme(themeMode = uiState.preferences.themeMode) {
+    FerroxTheme(
+        themeMode = uiState.preferences.themeMode,
+        accentPalette = uiState.preferences.accentPalette
+    ) {
         Box(modifier = Modifier.fillMaxSize()) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val useNavRail = maxWidth >= 600.dp
@@ -258,26 +274,34 @@ fun FerroxRootApp(viewModel: FerroxViewModel) {
                     when (uiState.activeTab) {
                         FerroxTab.FILES -> FileBrowserScreen(
                             uiState = uiState,
-                            canNavigateUp = viewModel.canNavigateUp(),
-                            onNavigateUp = { viewModel.navigateUp() },
-                            onNavigateTo = viewModel::navigateTo,
-                            onToggleSearch = viewModel::setSearchActive,
-                            onSearchQueryChange = viewModel::updateSearchQuery,
-                            onSearchCategoryChange = viewModel::updateSearchCategory,
+                            onNavigateUpForTab = { tabId -> viewModel.navigateUp(tabId) },
+                            onNavigateToForTab = { path, tabId -> viewModel.navigateTo(path, tabId) },
+                            onSelectBrowserTab = viewModel::selectBrowserTab,
+                            onAddBrowserTab = { viewModel.openNewBrowserTab() },
+                            onCloseBrowserTab = viewModel::closeBrowserTab,
+                            onToggleSplitPane = viewModel::toggleSplitPane,
+                            onFocusPane = viewModel::setFocusedPane,
+                            onToggleSearch = { active -> viewModel.setSearchActive(active) },
+                            onSearchQueryChange = { q -> viewModel.updateSearchQuery(q) },
+                            onSearchCategoryChange = { cat -> viewModel.updateSearchCategory(cat) },
                             onToggleViewMode = viewModel::toggleViewMode,
                             onOpenSortSheet = { showSortSheet = true },
+                            onOpenLanTransfer = viewModel::openLanTransfer,
                             onToggleBookmark = viewModel::toggleCurrentFolderBookmark,
                             onToggleSelectionMode = { viewModel.toggleSelectionMode() },
-                            onToggleItemSelection = viewModel::toggleItemSelection,
-                            onSelectAll = viewModel::selectAllVisible,
-                            onInvertSelection = viewModel::invertSelection,
-                            onClearSelection = viewModel::clearSelection,
+                            onToggleItemSelection = { path, tabId -> viewModel.toggleItemSelection(path, tabId) },
+                            onSelectAll = { viewModel.selectAllVisible() },
+                            onInvertSelection = { viewModel.invertSelection() },
+                            onClearSelection = { viewModel.clearSelection() },
                             onBatchRenameSelected = { showBatchRenameDialog = true },
-                            onItemClick = { item ->
+                            onItemClick = { item, tabId ->
                                 when {
-                                    item.isDirectory -> viewModel.navigateTo(item.path)
+                                    item.isDirectory -> viewModel.navigateTo(item.path, tabId)
                                     item.isArchive -> archiveActionTarget = item
+                                    FileSystemEngine.isPdfPreviewable(item.name) -> viewModel.openPdfViewer(item.file)
                                     FileSystemEngine.isImagePreviewable(item.name) -> viewModel.openImageViewer(item.file)
+                                    FileSystemEngine.isAudioPreviewable(item.name) -> viewModel.openAudioViewer(item.file)
+                                    FileSystemEngine.isVideoPreviewable(item.name) -> viewModel.openVideoViewer(item.file)
                                     FileSystemEngine.isTextPreviewable(item.name) -> viewModel.openTextViewer(item.file)
                                     else -> fileActionTarget = item
                                 }
@@ -293,11 +317,13 @@ fun FerroxRootApp(viewModel: FerroxViewModel) {
                             onCopySelected = { viewModel.copyToClipboard(uiState.selectedPaths.toList(), isCut = false) },
                             onCutSelected = { viewModel.copyToClipboard(uiState.selectedPaths.toList(), isCut = true) },
                             onCompressSelected = { compressTargetPaths = uiState.selectedPaths.toList() },
+                            onBatchExtractSelected = { viewModel.batchExtractArchives(uiState.selectedPaths.toList()) },
+                            onSendToOtherPane = { viewModel.transferToOtherPane(uiState.selectedPaths.toList(), isMove = false) },
                             onDeleteSelected = { requestDelete(uiState.selectedPaths.toList()) },
                             onShareSelected = { shareFiles(uiState.selectedPaths.map { File(it) }) },
-                            onPasteHere = viewModel::pasteClipboardHere,
+                            onPasteHere = { viewModel.pasteClipboardHere() },
                             onClearClipboard = viewModel::clearClipboard,
-                            onCancelOperation = viewModel::cancelActiveOperation,
+                            onCancelTask = viewModel::cancelTask,
                             modifier = contentModifier
                         )
 
@@ -315,10 +341,15 @@ fun FerroxRootApp(viewModel: FerroxViewModel) {
                         FerroxTab.STORAGE -> StorageAnalyzerScreen(
                             summary = uiState.storageSummary,
                             isAnalyzing = uiState.isAnalyzingStorage,
+                            trashCount = uiState.trashItems.size,
+                            lanServerRunning = uiState.lanServerState.isRunning,
                             bookmarks = uiState.preferences.bookmarks,
                             safTreeUris = uiState.preferences.safTreeUris,
                             onRefresh = viewModel::refreshStorageSummary,
-                            onNavigateToPath = viewModel::navigateTo,
+                            onOpenTrash = viewModel::openTrashBin,
+                            onOpenCleaner = viewModel::openCleaner,
+                            onOpenLanTransfer = viewModel::openLanTransfer,
+                            onNavigateToPath = { path -> viewModel.navigateTo(path) },
                             onOpenLargeFile = { item ->
                                 if (item.isArchive) archiveActionTarget = item
                                 else fileActionTarget = item
@@ -333,9 +364,12 @@ fun FerroxRootApp(viewModel: FerroxViewModel) {
                             preferences = uiState.preferences,
                             hasAllFilesAccess = uiState.hasAllFilesAccess,
                             onSelectTheme = viewModel::setThemeMode,
+                            onSelectAccentPalette = viewModel::setAccentPalette,
+                            onSelectRowDensity = viewModel::setRowDensity,
                             onSelectViewMode = viewModel::setViewMode,
                             onToggleFoldersFirst = viewModel::setFoldersFirst,
                             onToggleShowHidden = viewModel::setShowHidden,
+                            onToggleUseTrashBin = viewModel::setUseTrashBin,
                             onToggleConfirmDelete = viewModel::setConfirmBeforeDelete,
                             onRequestAllFilesAccess = requestAllFilesAccess,
                             modifier = contentModifier
@@ -419,6 +453,41 @@ fun FerroxRootApp(viewModel: FerroxViewModel) {
                 )
             }
 
+            // Full-screen Recycle Bin overlay
+            if (uiState.isTrashOpen) {
+                TrashManagerScreen(
+                    items = uiState.trashItems,
+                    onRestore = viewModel::restoreTrashItem,
+                    onDeletePermanently = viewModel::deleteTrashItemPermanently,
+                    onEmptyTrash = viewModel::emptyTrash,
+                    onClose = viewModel::closeTrashBin
+                )
+            }
+
+            // Full-screen Duplicate & Empty Folder Cleaner overlay
+            if (uiState.isCleanerOpen) {
+                CleanerScreen(
+                    result = uiState.cleanerResult,
+                    isScanning = uiState.isScanningCleaner,
+                    onRescan = viewModel::runCleanerScan,
+                    onCleanDuplicateGroup = viewModel::cleanDuplicateGroup,
+                    onCleanEmptyFolders = viewModel::cleanAllEmptyFolders,
+                    onClose = viewModel::closeCleaner
+                )
+            }
+
+            // Full-screen Local Wi-Fi Transfer overlay
+            if (uiState.isLanTransferOpen) {
+                LanTransferScreen(
+                    serverState = uiState.lanServerState,
+                    currentFolderName = uiState.focusedTab.title,
+                    onToggleServer = viewModel::toggleLanServer,
+                    onShareCurrentFolder = viewModel::switchLanServerToCurrentFolder,
+                    onCopyUrl = { url -> viewModel.showMessage("Copied $url") },
+                    onClose = viewModel::closeLanTransfer
+                )
+            }
+
             // Full-screen In-Archive Virtual Browser overlay
             uiState.archiveBrowser?.let { browser ->
                 ArchiveBrowserScreen(
@@ -436,7 +505,7 @@ fun FerroxRootApp(viewModel: FerroxViewModel) {
                 )
             }
 
-            // Full-screen Built-in Text/Code/Image/Hex Viewer overlay
+            // Full-screen Built-in Text/Code/Image/Hex/PDF/Audio/Video Viewer overlay
             uiState.activeViewer?.let { viewer ->
                 FileViewerOverlay(
                     viewer = viewer,
@@ -451,11 +520,15 @@ fun FerroxRootApp(viewModel: FerroxViewModel) {
             archiveActionTarget?.let { item ->
                 ArchiveActionsSheet(
                     item = item,
+                    isSplitPane = uiState.isSplitPane,
                     onDismiss = { archiveActionTarget = null },
                     onViewArchive = { viewModel.openArchiveBrowser(item.file) },
                     onExtractHere = { viewModel.extractArchiveHere(item.file) },
                     onExtractSubfolder = { viewModel.extractArchiveToSubfolder(item.file) },
+                    onExtractOtherPane = { viewModel.extractArchiveToOtherPane(item.file) },
                     onExtractCustom = { extractCustomTarget = item.file },
+                    onConvertArchive = { viewModel.openConvertArchiveDialog(item) },
+                    onInspectApk = { viewModel.inspectApk(item.file) },
                     onTestIntegrity = { viewModel.testArchiveIntegrity(item.file) },
                     onProperties = { viewModel.openPropertiesSheet(item) },
                     onShare = { shareFiles(listOf(item.file)) },
@@ -481,6 +554,14 @@ fun FerroxRootApp(viewModel: FerroxViewModel) {
                 )
             }
 
+            uiState.apkInspection?.let { apkInfo ->
+                ApkInspectorSheet(
+                    info = apkInfo,
+                    onCopyText = viewModel::showMessage,
+                    onDismiss = viewModel::closeApkInspector
+                )
+            }
+
             uiState.propertiesSheet?.let { propState ->
                 PropertiesAndChecksumSheet(
                     state = propState,
@@ -497,6 +578,20 @@ fun FerroxRootApp(viewModel: FerroxViewModel) {
                     onCreate = { cfg ->
                         compressTargetPaths = null
                         viewModel.compressFiles(paths, cfg)
+                    }
+                )
+            }
+
+            uiState.convertArchiveTarget?.let { srcArchive ->
+                val defaultTargetFmt = if (srcArchive.archiveFormat == ArchiveFormat.ZIP) ArchiveFormat.SEVEN_Z else ArchiveFormat.ZIP
+                CreateArchiveDialog(
+                    sourcePaths = listOf(srcArchive.path),
+                    dialogTitle = "Convert Archive",
+                    confirmLabel = "Convert",
+                    defaultFormat = defaultTargetFmt,
+                    onDismiss = viewModel::dismissConvertArchiveDialog,
+                    onCreate = { cfg ->
+                        viewModel.convertArchive(srcArchive.file, cfg)
                     }
                 )
             }
@@ -570,6 +665,7 @@ fun FerroxRootApp(viewModel: FerroxViewModel) {
                 ConfirmDeleteDialog(
                     itemCount = paths.size,
                     firstItemName = File(paths.first()).name,
+                    useTrashBin = uiState.preferences.useTrashBin,
                     onDismiss = { deleteTargetPaths = null },
                     onConfirm = {
                         deleteTargetPaths = null

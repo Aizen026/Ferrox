@@ -135,30 +135,95 @@ object FileSystemEngine {
         return ext in imageExts && ext != "svg"
     }
 
-    fun toFileItem(file: File, countChildren: Boolean = false): FileItem {
+    fun isPdfPreviewable(fileName: String): Boolean {
+        return fileName.substringAfterLast('.', "").equals("pdf", ignoreCase = true)
+    }
+
+    fun isAudioPreviewable(fileName: String): Boolean {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        return ext in audioExts
+    }
+
+    fun isVideoPreviewable(fileName: String): Boolean {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        return ext in videoExts
+    }
+
+    suspend fun computeDirectorySize(dir: File): Long = withContext(Dispatchers.IO) {
+        if (!dir.exists()) return@withContext 0L
+        if (dir.isFile) return@withContext dir.length()
+        RustEngineBridge.fastDirSizeOrNull(dir.absolutePath)?.let { return@withContext it }
+        var total = 0L
+        val queue = ArrayDeque<File>()
+        queue.add(dir)
+        while (queue.isNotEmpty()) {
+            currentCoroutineContext().ensureActive()
+            val cur = queue.removeFirst()
+            cur.listFiles()?.forEach { child ->
+                if (child.isDirectory) queue.addLast(child) else total += child.length()
+            }
+        }
+        total
+    }
+
+    fun toFileItem(
+        file: File,
+        countChildren: Boolean = false,
+        includePermissions: Boolean = false
+    ): FileItem {
+        val name = file.name.ifEmpty { file.absolutePath }
         val isDir = file.isDirectory
-        val archiveFmt = if (!isDir) ArchiveFormat.detect(file.name) else null
+        val ext = if (isDir) "" else name.substringAfterLast('.', "").lowercase(Locale.ROOT).takeIf { name.contains('.') }.orEmpty()
+        val archiveFmt = if (!isDir) ArchiveFormat.detect(name) else null
+        val sizeBytes = if (isDir) 0L else file.length()
+        val lastModified = file.lastModified()
         val childCount = if (isDir && countChildren) {
             runCatching { file.list()?.size ?: 0 }.getOrDefault(0)
         } else -1
-        val perms = buildString {
-            append(if (isDir) 'd' else '-')
-            append(if (file.canRead()) 'r' else '-')
-            append(if (file.canWrite()) 'w' else '-')
-            append(if (file.canExecute()) 'x' else '-')
+        val perms = if (includePermissions) {
+            buildString(4) {
+                append(if (isDir) 'd' else '-')
+                append(if (file.canRead()) 'r' else '-')
+                append(if (file.canWrite()) 'w' else '-')
+                append(if (file.canExecute()) 'x' else '-')
+            }
+        } else ""
+
+        val category = when {
+            isDir -> FileCategory.FOLDER
+            ext == "apk" -> FileCategory.APK
+            archiveFmt != null -> FileCategory.ARCHIVE
+            ext in imageExts -> FileCategory.IMAGE
+            ext in videoExts -> FileCategory.VIDEO
+            ext in audioExts -> FileCategory.AUDIO
+            ext in docExts -> FileCategory.DOCUMENT
+            ext in codeExts -> FileCategory.CODE
+            else -> FileCategory.OTHER
         }
+
+        val sizeLabel = if (isDir) {
+            if (childCount >= 0) "$childCount item${if (childCount == 1) "" else "s"}" else "Folder"
+        } else {
+            formatBytes(sizeBytes)
+        }
+        val dateLabel = formatTimestamp(lastModified)
+        val fullMeta = "$sizeLabel · $dateLabel"
+
         return FileItem(
             path = file.absolutePath,
-            name = file.name.ifEmpty { file.absolutePath },
+            name = name,
             isDirectory = isDir,
-            sizeBytes = if (isDir) 0L else file.length(),
-            lastModified = file.lastModified(),
-            extension = if (isDir) "" else file.extension.lowercase(),
-            category = classifyFile(file),
+            sizeBytes = sizeBytes,
+            lastModified = lastModified,
+            extension = ext,
+            category = category,
             childCount = childCount,
             permissions = perms,
-            isHidden = file.name.startsWith("."),
-            archiveFormat = archiveFmt
+            isHidden = name.startsWith("."),
+            archiveFormat = archiveFmt,
+            formattedSize = sizeLabel,
+            formattedMeta = fullMeta,
+            formattedCompactMeta = sizeLabel
         )
     }
 
@@ -204,6 +269,25 @@ object FileSystemEngine {
         maxResults: Int = 300
     ): List<FileItem> = withContext(Dispatchers.IO) {
         val q = query.trim().lowercase()
+        // Fast native Rayon parallel search when libferrox_core.so is loaded
+        if (q.isNotEmpty()) {
+            val nativePaths = RustEngineBridge.fastSearchOrNull(
+                rootPath = rootDir.absolutePath,
+                query = q,
+                includeHidden = showHidden,
+                limit = if (categoryFilter == null) maxResults else maxResults * 3
+            )
+            if (nativePaths != null) {
+                return@withContext nativePaths.asSequence()
+                    .map { File(it) }
+                    .filter { it.exists() }
+                    .map { toFileItem(it) }
+                    .filter { categoryFilter == null || it.category == categoryFilter }
+                    .take(maxResults)
+                    .toList()
+            }
+        }
+
         val matches = mutableListOf<FileItem>()
         val queue = ArrayDeque<File>()
         queue.add(rootDir)
@@ -621,6 +705,11 @@ object FileSystemEngine {
         return cleaned
     }
 
+    private val timestampFormatter = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat("MMM dd, yyyy · HH:mm", Locale.getDefault())
+    }
+
     fun formatBytes(bytes: Long): String {
         if (bytes < 1024L) return "$bytes B"
         val units = arrayOf("KB", "MB", "GB", "TB")
@@ -630,14 +719,19 @@ object FileSystemEngine {
             value /= 1024.0
             unitIdx++
         }
-        val df = if (value >= 100.0) DecimalFormat("0") else DecimalFormat("0.#")
-        return "${df.format(value)} ${units[unitIdx]}"
+        return if (value >= 100.0) {
+            "${value.toLong()} ${units[unitIdx]}"
+        } else {
+            val tenths = ((value * 10.0) + 0.5).toLong()
+            val whole = tenths / 10L
+            val frac = tenths % 10L
+            if (frac == 0L) "$whole ${units[unitIdx]}" else "$whole.$frac ${units[unitIdx]}"
+        }
     }
 
     fun formatTimestamp(millis: Long): String {
         if (millis <= 0L) return "—"
-        val fmt = SimpleDateFormat("MMM dd, yyyy · HH:mm", Locale.getDefault())
-        return fmt.format(Date(millis))
+        return timestampFormatter.get()?.format(Date(millis)) ?: "—"
     }
 
     private fun ByteArray.toHexString(): String = joinToString("") { "%02x".format(it) }

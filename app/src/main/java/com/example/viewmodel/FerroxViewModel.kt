@@ -5,142 +5,66 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.FerroxPreferences
-import com.example.data.UserPreferences
+import com.example.engine.ApkInspector
 import com.example.engine.ArchiveEngine
 import com.example.engine.ArchivePasswordRequiredException
+import com.example.engine.CleanerEngine
 import com.example.engine.FileSystemEngine
+import com.example.engine.LanFileServer
+import com.example.engine.TrashManager
+import com.example.model.AccentPalette
 import com.example.model.ArchiveEntryItem
 import com.example.model.ArchiveFormat
-import com.example.model.ArchiveTestResult
+import com.example.model.BackgroundTask
+import com.example.model.BrowserTab
 import com.example.model.ClipboardState
 import com.example.model.CreateArchiveConfig
+import com.example.model.DuplicateGroup
 import com.example.model.FileCategory
-import com.example.model.FileHashes
 import com.example.model.FileItem
-import com.example.model.OperationProgress
-import com.example.model.QuickStorageRoot
+import com.example.model.RowDensity
 import com.example.model.SortField
 import com.example.model.SortOrder
-import com.example.model.StorageSummary
 import com.example.model.ThemeMode
+import com.example.model.TrashItem
 import com.example.model.ViewMode
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
-
-enum class FerroxTab(val label: String) {
-    FILES("Files"),
-    ARCHIVES("Archives"),
-    STORAGE("Storage"),
-    SETTINGS("Settings")
-}
-
-data class ArchiveBrowserState(
-    val archiveFile: File,
-    val format: ArchiveFormat,
-    val allEntries: List<ArchiveEntryItem> = emptyList(),
-    val currentInternalPath: String = "",
-    val selectedEntryPaths: Set<String> = emptySet(),
-    val password: String? = null,
-    val isLoading: Boolean = false
-) {
-    val visibleEntries: List<ArchiveEntryItem>
-        get() = allEntries.filter { it.parentPath == currentInternalPath }
-            .sortedWith(
-                compareByDescending<ArchiveEntryItem> { it.isDirectory }
-                    .thenBy { it.name.lowercase() }
-            )
-
-    val canNavigateUpInside: Boolean get() = currentInternalPath.isNotEmpty()
-    val canMutateZip: Boolean get() = format == ArchiveFormat.ZIP
-}
-
-sealed interface FileViewerState {
-    data class TextViewer(
-        val title: String,
-        val subtitle: String,
-        val file: File?,
-        val content: String,
-        val isTruncated: Boolean,
-        val isEditable: Boolean,
-        val isDirty: Boolean = false
-    ) : FileViewerState
-
-    data class ImageViewer(
-        val title: String,
-        val subtitle: String,
-        val file: File
-    ) : FileViewerState
-
-    data class HexViewer(
-        val title: String,
-        val subtitle: String,
-        val lines: List<String>,
-        val totalBytes: Long
-    ) : FileViewerState
-}
-
-data class PasswordPromptRequest(
-    val archiveFile: File,
-    val title: String,
-    val errorMessage: String? = null,
-    val onSubmit: (String) -> Unit
-)
-
-data class PropertiesSheetState(
-    val item: FileItem,
-    val hashes: FileHashes? = null,
-    val isComputingHashes: Boolean = false,
-    val hashError: String? = null
-)
-
-data class FerroxUiState(
-    val activeTab: FerroxTab = FerroxTab.FILES,
-    val preferences: UserPreferences = UserPreferences(),
-    val hasAllFilesAccess: Boolean = false,
-    val quickRoots: List<QuickStorageRoot> = emptyList(),
-    val currentDirPath: String = "",
-    val files: List<FileItem> = emptyList(),
-    val isLoadingFiles: Boolean = false,
-    val isSearchActive: Boolean = false,
-    val searchQuery: String = "",
-    val searchCategoryFilter: FileCategory? = null,
-    val searchResults: List<FileItem> = emptyList(),
-    val isSearching: Boolean = false,
-    val selectedPaths: Set<String> = emptySet(),
-    val isSelectionMode: Boolean = false,
-    val clipboard: ClipboardState = ClipboardState(),
-    val archiveBrowser: ArchiveBrowserState? = null,
-    val discoveredArchives: List<FileItem> = emptyList(),
-    val isScanningArchives: Boolean = false,
-    val storageSummary: StorageSummary? = null,
-    val isAnalyzingStorage: Boolean = false,
-    val operationProgress: OperationProgress? = null,
-    val propertiesSheet: PropertiesSheetState? = null,
-    val activeViewer: FileViewerState? = null,
-    val archiveTestResult: ArchiveTestResult? = null,
-    val passwordPrompt: PasswordPromptRequest? = null,
-    val snackbarMessage: String? = null
-) {
-    val currentDir: File get() = File(currentDirPath)
-    val isCurrentDirBookmarked: Boolean get() = currentDirPath in preferences.bookmarks
-}
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 class FerroxViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
     private val prefs = FerroxPreferences(appContext)
+    private val lanServer = LanFileServer(onFilesChanged = { refreshAllOpenTabs() })
 
     private val _uiState = MutableStateFlow(FerroxUiState())
     val uiState: StateFlow<FerroxUiState> = _uiState.asStateFlow()
 
-    private var activeOperationJob: Job? = null
-    private var searchJob: Job? = null
+    private val taskJobs = ConcurrentHashMap<String, Job>()
+    private val searchJobs = ConcurrentHashMap<String, Job>()
+    private val refreshJobs = ConcurrentHashMap<String, Job>()
+
+    @Volatile
+    private var cachedWorkspaceCanonical: String? = null
+    @Volatile
+    private var cachedInternalCanonical: String? = null
+
+    private data class ListingPrefsKey(
+        val showHidden: Boolean,
+        val sortField: SortField,
+        val sortOrder: SortOrder,
+        val foldersFirst: Boolean
+    )
 
     init {
         val hasAccess = FileSystemEngine.hasAllFilesAccess()
@@ -150,170 +74,360 @@ class FerroxViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             workspace
         }
+        val firstTabId = newTabId()
+        val firstTab = BrowserTab(
+            id = firstTabId,
+            currentDirPath = initialDir.absolutePath,
+            isLoadingFiles = true
+        )
         _uiState.update {
             it.copy(
                 hasAllFilesAccess = hasAccess,
                 quickRoots = FileSystemEngine.getQuickStorageRoots(appContext),
-                currentDirPath = initialDir.absolutePath
+                browserTabs = listOf(firstTab),
+                activeBrowserTabId = firstTabId
             )
         }
 
         viewModelScope.launch {
+            var lastListingKey: ListingPrefsKey? = null
             prefs.preferencesFlow.collect { userPrefs ->
                 _uiState.update { it.copy(preferences = userPrefs) }
-                refreshCurrentDirectory()
+                val nextKey = ListingPrefsKey(
+                    showHidden = userPrefs.showHiddenFiles,
+                    sortField = userPrefs.sortField,
+                    sortOrder = userPrefs.sortOrder,
+                    foldersFirst = userPrefs.foldersFirst
+                )
+                if (lastListingKey != nextKey) {
+                    lastListingKey = nextKey
+                    refreshAllOpenTabs()
+                }
             }
         }
-        refreshArchivesHub()
-        refreshStorageSummary()
+        viewModelScope.launch {
+            lanServer.state.collect { srvState ->
+                _uiState.update { it.copy(lanServerState = srvState) }
+            }
+        }
     }
+
+    override fun onCleared() {
+        super.onCleared()
+        lanServer.shutdown()
+        taskJobs.values.forEach { it.cancel() }
+        taskJobs.clear()
+        searchJobs.values.forEach { it.cancel() }
+        searchJobs.clear()
+        refreshJobs.values.forEach { it.cancel() }
+        refreshJobs.clear()
+    }
+
+    private fun newTabId(): String = "tab_${UUID.randomUUID().toString().take(8)}"
 
     fun onPermissionStatusRefreshed() {
         val hasAccess = FileSystemEngine.hasAllFilesAccess()
         val previouslyHad = _uiState.value.hasAllFilesAccess
+        if (hasAccess == previouslyHad) return
         _uiState.update {
             it.copy(
                 hasAllFilesAccess = hasAccess,
                 quickRoots = FileSystemEngine.getQuickStorageRoots(appContext)
             )
         }
-        if (hasAccess && !previouslyHad) {
+        if (hasAccess) {
             navigateTo(FileSystemEngine.getInternalStorageDir().absolutePath)
-            refreshArchivesHub()
-            refreshStorageSummary()
         } else {
-            refreshCurrentDirectory()
+            refreshAllOpenTabs()
         }
     }
 
     fun selectTab(tab: FerroxTab) {
         _uiState.update { it.copy(activeTab = tab) }
         when (tab) {
-            FerroxTab.ARCHIVES -> refreshArchivesHub()
-            FerroxTab.STORAGE -> if (_uiState.value.storageSummary == null) refreshStorageSummary()
+            FerroxTab.ARCHIVES -> {
+                if (_uiState.value.discoveredArchives.isEmpty() && !_uiState.value.isScanningArchives) {
+                    refreshArchivesHub()
+                }
+            }
+            FerroxTab.STORAGE -> {
+                if (_uiState.value.storageSummary == null && !_uiState.value.isAnalyzingStorage) {
+                    refreshStorageSummary()
+                }
+                refreshTrash()
+            }
             else -> Unit
         }
     }
 
-    fun clearSnackbar() {
-        _uiState.update { it.copy(snackbarMessage = null) }
+    fun clearSnackbar() = _uiState.update { it.copy(snackbarMessage = null) }
+    fun showMessage(message: String) = _uiState.update { it.copy(snackbarMessage = message) }
+
+    // --- Multi-Tab & Split-Pane Management ---
+
+    fun openNewBrowserTab(initialPath: String? = null, focusNewTab: Boolean = true): String {
+        val state = _uiState.value
+        val targetPath = initialPath
+            ?.takeIf { File(it).exists() && File(it).isDirectory }
+            ?: state.focusedTab.currentDirPath.ifBlank { FileSystemEngine.getAppWorkspaceDir(appContext).absolutePath }
+
+        if (state.browserTabs.size >= 6) {
+            showMessage("Maximum 6 workspace tabs open")
+            return state.activeBrowserTabId
+        }
+        val id = newTabId()
+        val tab = BrowserTab(id = id, currentDirPath = targetPath)
+        _uiState.update { current ->
+            current.copy(
+                browserTabs = current.browserTabs + tab,
+                activeBrowserTabId = if (focusNewTab) id else current.activeBrowserTabId,
+                focusedPane = if (focusNewTab) 0 else current.focusedPane,
+                activeTab = FerroxTab.FILES
+            )
+        }
+        refreshTab(id)
+        return id
     }
 
-    fun showMessage(message: String) {
-        _uiState.update { it.copy(snackbarMessage = message) }
+    fun selectBrowserTab(tabId: String) {
+        _uiState.update { state ->
+            if (state.browserTabs.none { it.id == tabId }) return@update state
+            if (state.isSplitPane && state.focusedPane == 1) {
+                if (tabId == state.activeBrowserTabId) {
+                    // Swap panes cleanly
+                    state.copy(
+                        activeBrowserTabId = state.secondaryPaneTabId ?: state.activeBrowserTabId,
+                        secondaryPaneTabId = tabId
+                    )
+                } else {
+                    state.copy(secondaryPaneTabId = tabId)
+                }
+            } else {
+                if (state.isSplitPane && tabId == state.secondaryPaneTabId) {
+                    state.copy(
+                        activeBrowserTabId = tabId,
+                        secondaryPaneTabId = state.activeBrowserTabId
+                    )
+                } else {
+                    state.copy(activeBrowserTabId = tabId, focusedPane = 0)
+                }
+            }
+        }
+        val tab = _uiState.value.browserTabs.firstOrNull { it.id == tabId }
+        if (tab != null && tab.files.isEmpty()) {
+            refreshTab(tabId)
+        }
     }
 
-    fun navigateTo(path: String) {
-        val target = File(path)
-        if (!target.exists() || !target.isDirectory) {
-            showMessage("Folder is not accessible: ${target.name}")
+    fun closeBrowserTab(tabId: String) {
+        _uiState.update { state ->
+            if (state.browserTabs.size <= 1) return@update state
+            val remaining = state.browserTabs.filterNot { it.id == tabId }
+            val nextActive = if (state.activeBrowserTabId == tabId) remaining.first().id else state.activeBrowserTabId
+            val nextSecondary = when {
+                !state.isSplitPane -> null
+                remaining.size < 2 -> null
+                state.secondaryPaneTabId == tabId -> remaining.firstOrNull { it.id != nextActive }?.id
+                else -> state.secondaryPaneTabId
+            }
+            state.copy(
+                browserTabs = remaining,
+                activeBrowserTabId = nextActive,
+                secondaryPaneTabId = nextSecondary,
+                isSplitPane = state.isSplitPane && nextSecondary != null,
+                focusedPane = if (nextSecondary == null) 0 else state.focusedPane
+            )
+        }
+    }
+
+    fun toggleSplitPane() {
+        val state = _uiState.value
+        if (state.isSplitPane) {
+            _uiState.update { it.copy(isSplitPane = false, secondaryPaneTabId = null, focusedPane = 0) }
             return
+        }
+        val otherExisting = state.browserTabs.firstOrNull { it.id != state.activeBrowserTabId }
+        val secondId = otherExisting?.id ?: run {
+            val secondDir = FileSystemEngine.getAppWorkspaceDir(appContext).let { ws ->
+                if (ws.absolutePath != state.primaryTab.currentDirPath) ws.absolutePath
+                else state.primaryTab.currentDirPath
+            }
+            val newId = newTabId()
+            val newTab = BrowserTab(id = newId, currentDirPath = secondDir)
+            _uiState.update { it.copy(browserTabs = it.browserTabs + newTab) }
+            newId
         }
         _uiState.update {
             it.copy(
-                currentDirPath = target.absolutePath,
+                isSplitPane = true,
+                secondaryPaneTabId = secondId,
+                focusedPane = 0,
+                activeTab = FerroxTab.FILES
+            )
+        }
+        refreshTab(secondId)
+    }
+
+    fun setFocusedPane(paneIndex: Int) {
+        if (!_uiState.value.isSplitPane) return
+        _uiState.update { it.copy(focusedPane = paneIndex.coerceIn(0, 1)) }
+    }
+
+    private fun updateTabState(tabId: String, transform: (BrowserTab) -> BrowserTab) {
+        _uiState.update { state ->
+            state.copy(
+                browserTabs = state.browserTabs.map { tab ->
+                    if (tab.id == tabId) transform(tab) else tab
+                }
+            )
+        }
+    }
+
+    // --- Navigation ---
+
+    fun navigateTo(path: String, tabId: String = _uiState.value.focusedTab.id) {
+        val previousPath = _uiState.value.browserTabs.firstOrNull { it.id == tabId }?.currentDirPath
+        updateTabState(tabId) {
+            it.copy(
+                currentDirPath = path,
                 selectedPaths = emptySet(),
                 isSelectionMode = false,
                 isSearchActive = false,
                 searchQuery = "",
-                searchCategoryFilter = null,
-                activeTab = FerroxTab.FILES
+                searchCategoryFilter = null
             )
         }
-        refreshCurrentDirectory()
+        _uiState.update { it.copy(activeTab = FerroxTab.FILES) }
+        refreshTab(tabId, fallbackPath = previousPath)
     }
 
-    fun canNavigateUp(): Boolean {
-        val current = File(_uiState.value.currentDirPath)
-        val workspaceRoot = FileSystemEngine.getAppWorkspaceDir(appContext).canonicalPath
-        val internalRoot = FileSystemEngine.getInternalStorageDir().canonicalPath
-        val canonicalCurrent = runCatching { current.canonicalPath }.getOrDefault(current.absolutePath)
+    fun canNavigateUp(tabId: String = _uiState.value.focusedTab.id): Boolean {
+        return _uiState.value.browserTabs.firstOrNull { it.id == tabId }?.canNavigateUp ?: false
+    }
+
+    private fun computeCanNavigateUpIo(dir: File): Boolean {
+        val workspaceRoot = cachedWorkspaceCanonical ?: runCatching {
+            FileSystemEngine.getAppWorkspaceDir(appContext).canonicalPath
+        }.getOrDefault("").also { cachedWorkspaceCanonical = it }
+        val internalRoot = cachedInternalCanonical ?: runCatching {
+            FileSystemEngine.getInternalStorageDir().canonicalPath
+        }.getOrDefault("").also { cachedInternalCanonical = it }
+        val canonicalCurrent = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
         if (canonicalCurrent == workspaceRoot || canonicalCurrent == internalRoot || canonicalCurrent == "/") {
             return false
         }
-        val parent = current.parentFile ?: return false
+        val parent = dir.parentFile ?: return false
         return parent.canRead()
     }
 
-    fun navigateUp(): Boolean {
-        if (!canNavigateUp()) return false
-        val parent = File(_uiState.value.currentDirPath).parentFile ?: return false
-        navigateTo(parent.absolutePath)
+    fun navigateUp(tabId: String = _uiState.value.focusedTab.id): Boolean {
+        val tab = _uiState.value.browserTabs.firstOrNull { it.id == tabId } ?: return false
+        if (!tab.canNavigateUp) return false
+        val parent = File(tab.currentDirPath).parentFile ?: return false
+        navigateTo(parent.absolutePath, tabId)
         return true
     }
 
-    fun refreshCurrentDirectory() {
+    fun refreshTab(tabId: String, fallbackPath: String? = null) {
         val state = _uiState.value
-        val dir = File(state.currentDirPath)
-        if (!dir.exists()) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingFiles = true) }
-            val items = runCatching {
-                FileSystemEngine.listDirectory(
-                    dir = dir,
-                    showHidden = state.preferences.showHiddenFiles,
-                    sortField = state.preferences.sortField,
-                    sortOrder = state.preferences.sortOrder,
-                    foldersFirst = state.preferences.foldersFirst
-                )
-            }.getOrDefault(emptyList())
-            _uiState.update { it.copy(files = items, isLoadingFiles = false) }
+        val tab = state.browserTabs.firstOrNull { it.id == tabId } ?: return
+        val dirPath = tab.currentDirPath
+        val showLoadingSpinner = tab.files.isEmpty()
+
+        refreshJobs[tabId]?.cancel()
+        refreshJobs[tabId] = viewModelScope.launch {
+            if (showLoadingSpinner) {
+                updateTabState(tabId) { it.copy(isLoadingFiles = true) }
+            }
+            val dir = File(dirPath)
+            val prefsSnapshot = _uiState.value.preferences
+            val result = withContext(Dispatchers.IO) {
+                if (!dir.exists() || !dir.isDirectory) {
+                    null
+                } else {
+                    val items = runCatching {
+                        FileSystemEngine.listDirectory(
+                            dir = dir,
+                            showHidden = prefsSnapshot.showHiddenFiles,
+                            sortField = prefsSnapshot.sortField,
+                            sortOrder = prefsSnapshot.sortOrder,
+                            foldersFirst = prefsSnapshot.foldersFirst
+                        )
+                    }.getOrDefault(emptyList())
+                    val canUp = computeCanNavigateUpIo(dir)
+                    items to canUp
+                }
+            }
+            if (result == null) {
+                if (fallbackPath != null && fallbackPath != dirPath) {
+                    updateTabState(tabId) { it.copy(currentDirPath = fallbackPath, isLoadingFiles = false) }
+                } else {
+                    updateTabState(tabId) { it.copy(isLoadingFiles = false) }
+                }
+                showMessage("Folder is not accessible: ${dir.name}")
+            } else {
+                val (items, canUp) = result
+                updateTabState(tabId) {
+                    if (it.currentDirPath == dirPath) {
+                        it.copy(files = items, isLoadingFiles = false, canNavigateUp = canUp)
+                    } else it
+                }
+            }
         }
+    }
+
+    fun refreshCurrentDirectory() = refreshTab(_uiState.value.focusedTab.id)
+
+    fun refreshAllOpenTabs() {
+        _uiState.value.browserTabs.forEach { refreshTab(it.id) }
     }
 
     // --- Selection & Multi-Select ---
 
-    fun toggleSelectionMode(forceValue: Boolean? = null) {
-        _uiState.update { state ->
-            val next = forceValue ?: !state.isSelectionMode
-            state.copy(
+    fun toggleSelectionMode(forceValue: Boolean? = null, tabId: String = _uiState.value.focusedTab.id) {
+        updateTabState(tabId) { tab ->
+            val next = forceValue ?: !tab.isSelectionMode
+            tab.copy(
                 isSelectionMode = next,
-                selectedPaths = if (next) state.selectedPaths else emptySet()
+                selectedPaths = if (next) tab.selectedPaths else emptySet()
             )
         }
     }
 
-    fun toggleItemSelection(path: String) {
-        _uiState.update { state ->
-            val updated = state.selectedPaths.toMutableSet()
+    fun toggleItemSelection(path: String, tabId: String = _uiState.value.focusedTab.id) {
+        updateTabState(tabId) { tab ->
+            val updated = tab.selectedPaths.toMutableSet()
             if (!updated.add(path)) updated.remove(path)
-            state.copy(
-                selectedPaths = updated,
-                isSelectionMode = updated.isNotEmpty()
-            )
+            tab.copy(selectedPaths = updated, isSelectionMode = updated.isNotEmpty())
         }
     }
 
-    fun selectAllVisible() {
-        val visible = if (_uiState.value.isSearchActive) _uiState.value.searchResults else _uiState.value.files
-        _uiState.update {
-            it.copy(
-                selectedPaths = visible.map { item -> item.path }.toSet(),
+    fun selectAllVisible(tabId: String = _uiState.value.focusedTab.id) {
+        updateTabState(tabId) { tab ->
+            val visible = if (tab.isSearchActive) tab.searchResults else tab.files
+            tab.copy(
+                selectedPaths = visible.map { it.path }.toSet(),
                 isSelectionMode = visible.isNotEmpty()
             )
         }
     }
 
-    fun invertSelection() {
-        val visible = if (_uiState.value.isSearchActive) _uiState.value.searchResults else _uiState.value.files
-        val allPaths = visible.map { it.path }.toSet()
-        _uiState.update { state ->
-            val inverted = allPaths - state.selectedPaths
-            state.copy(
-                selectedPaths = inverted,
-                isSelectionMode = inverted.isNotEmpty()
-            )
+    fun invertSelection(tabId: String = _uiState.value.focusedTab.id) {
+        updateTabState(tabId) { tab ->
+            val visible = if (tab.isSearchActive) tab.searchResults else tab.files
+            val inverted = visible.map { it.path }.toSet() - tab.selectedPaths
+            tab.copy(selectedPaths = inverted, isSelectionMode = inverted.isNotEmpty())
         }
     }
 
-    fun clearSelection() {
-        _uiState.update { it.copy(selectedPaths = emptySet(), isSelectionMode = false) }
+    fun clearSelection(tabId: String = _uiState.value.focusedTab.id) {
+        updateTabState(tabId) { it.copy(selectedPaths = emptySet(), isSelectionMode = false) }
     }
 
     // --- Search ---
 
-    fun setSearchActive(active: Boolean) {
-        _uiState.update {
+    fun setSearchActive(active: Boolean, tabId: String = _uiState.value.focusedTab.id) {
+        updateTabState(tabId) {
             it.copy(
                 isSearchActive = active,
                 searchQuery = if (active) it.searchQuery else "",
@@ -321,201 +435,235 @@ class FerroxViewModel(application: Application) : AndroidViewModel(application) 
                 searchResults = if (active) it.searchResults else emptyList()
             )
         }
-        if (active) runSearch()
+        if (active) runSearch(tabId)
     }
 
-    fun updateSearchQuery(query: String) {
-        _uiState.update { it.copy(searchQuery = query) }
-        runSearch()
+    fun updateSearchQuery(query: String, tabId: String = _uiState.value.focusedTab.id) {
+        updateTabState(tabId) { it.copy(searchQuery = query) }
+        runSearch(tabId)
     }
 
-    fun updateSearchCategory(category: FileCategory?) {
-        _uiState.update { it.copy(searchCategoryFilter = category) }
-        runSearch()
+    fun updateSearchCategory(category: FileCategory?, tabId: String = _uiState.value.focusedTab.id) {
+        updateTabState(tabId) { it.copy(searchCategoryFilter = category) }
+        runSearch(tabId)
     }
 
-    private fun runSearch() {
-        searchJob?.cancel()
-        val state = _uiState.value
-        if (!state.isSearchActive) return
-        searchJob = viewModelScope.launch {
-            _uiState.update { it.copy(isSearching = true) }
+    private fun runSearch(tabId: String) {
+        searchJobs[tabId]?.cancel()
+        val tab = _uiState.value.browserTabs.firstOrNull { it.id == tabId } ?: return
+        if (!tab.isSearchActive) return
+        searchJobs[tabId] = viewModelScope.launch {
+            updateTabState(tabId) { it.copy(isSearching = true) }
             val results = FileSystemEngine.searchRecursive(
-                rootDir = state.currentDir,
-                query = state.searchQuery,
-                categoryFilter = state.searchCategoryFilter,
-                showHidden = state.preferences.showHiddenFiles
+                rootDir = tab.currentDir,
+                query = tab.searchQuery,
+                categoryFilter = tab.searchCategoryFilter,
+                showHidden = _uiState.value.preferences.showHiddenFiles
             )
-            _uiState.update { it.copy(searchResults = results, isSearching = false) }
+            updateTabState(tabId) { it.copy(searchResults = results, isSearching = false) }
         }
     }
 
     // --- File Operations ---
 
     fun createFolder(name: String) {
+        val targetDir = _uiState.value.focusedTab.currentDir
         viewModelScope.launch {
-            runCatching {
-                FileSystemEngine.createFolder(_uiState.value.currentDir, name)
-            }.onSuccess {
-                refreshCurrentDirectory()
-                showMessage("Folder '${it.name}' created")
-            }.onFailure {
-                showMessage(it.message ?: "Could not create folder")
-            }
+            runCatching { FileSystemEngine.createFolder(targetDir, name) }
+                .onSuccess {
+                    refreshAllOpenTabs()
+                    showMessage("Folder '${it.name}' created")
+                }
+                .onFailure { showMessage(it.message ?: "Could not create folder") }
         }
     }
 
     fun createFile(name: String, initialContent: String = "") {
+        val targetDir = _uiState.value.focusedTab.currentDir
         viewModelScope.launch {
-            runCatching {
-                FileSystemEngine.createTextFile(_uiState.value.currentDir, name, initialContent)
-            }.onSuccess { created ->
-                refreshCurrentDirectory()
-                showMessage("File '${created.name}' created")
-                openTextViewer(created)
-            }.onFailure {
-                showMessage(it.message ?: "Could not create file")
-            }
+            runCatching { FileSystemEngine.createTextFile(targetDir, name, initialContent) }
+                .onSuccess { created ->
+                    refreshAllOpenTabs()
+                    showMessage("File '${created.name}' created")
+                    openTextViewer(created)
+                }
+                .onFailure { showMessage(it.message ?: "Could not create file") }
         }
     }
 
     fun importUri(uri: Uri) {
-        launchOperation("Importing file", indeterminate = true) {
-            val imported = FileSystemEngine.importDocumentUri(appContext, uri, _uiState.value.currentDir)
-            refreshCurrentDirectory()
+        val destDir = _uiState.value.focusedTab.currentDir
+        launchTask("Importing file", indeterminate = true) { _ ->
+            val imported = FileSystemEngine.importDocumentUri(appContext, uri, destDir)
+            refreshAllOpenTabs()
             refreshArchivesHub()
             showMessage("Imported '${imported.name}'")
         }
     }
 
     fun openExternalArchiveUri(uri: Uri) {
-        launchOperation("Opening archive", indeterminate = true) {
+        launchTask("Opening external file", indeterminate = true) { _ ->
             val cached = FileSystemEngine.copyContentUriToCache(appContext, uri)
-            if (ArchiveFormat.detect(cached.name) != null) {
-                openArchiveBrowser(cached)
-            } else if (FileSystemEngine.isImagePreviewable(cached.name)) {
-                openImageViewer(cached)
-            } else if (FileSystemEngine.isTextPreviewable(cached.name)) {
-                openTextViewer(cached)
-            } else {
-                openHexViewer(cached)
+            when {
+                ArchiveFormat.detect(cached.name) != null -> openArchiveBrowser(cached)
+                FileSystemEngine.isPdfPreviewable(cached.name) -> openPdfViewer(cached)
+                FileSystemEngine.isImagePreviewable(cached.name) -> openImageViewer(cached)
+                FileSystemEngine.isAudioPreviewable(cached.name) -> openAudioViewer(cached)
+                FileSystemEngine.isVideoPreviewable(cached.name) -> openVideoViewer(cached)
+                FileSystemEngine.isTextPreviewable(cached.name) -> openTextViewer(cached)
+                else -> openHexViewer(cached)
             }
         }
     }
 
     fun renameFile(item: FileItem, newName: String) {
         viewModelScope.launch {
-            runCatching {
-                FileSystemEngine.renameItem(item.file, newName)
-            }.onSuccess {
-                refreshCurrentDirectory()
-                refreshArchivesHub()
-                showMessage("Renamed to '${it.name}'")
-            }.onFailure {
-                showMessage(it.message ?: "Rename failed")
-            }
+            runCatching { FileSystemEngine.renameItem(item.file, newName) }
+                .onSuccess {
+                    refreshAllOpenTabs()
+                    refreshArchivesHub()
+                    showMessage("Renamed to '${it.name}'")
+                }
+                .onFailure { showMessage(it.message ?: "Rename failed") }
         }
     }
 
     fun batchRenameSelected(prefix: String) {
-        val files = _uiState.value.selectedPaths.map { File(it) }.filter { it.exists() }
+        val tabId = _uiState.value.focusedTab.id
+        val files = _uiState.value.focusedTab.selectedPaths.map { File(it) }.filter { it.exists() }
         if (files.isEmpty()) return
-        launchOperation("Batch renaming ${files.size} items", indeterminate = true) {
+        launchTask("Batch renaming ${files.size} items", indeterminate = true) { _ ->
             val count = FileSystemEngine.batchRename(files, prefix)
-            clearSelection()
-            refreshCurrentDirectory()
+            clearSelection(tabId)
+            refreshAllOpenTabs()
             showMessage("Renamed $count item(s) with prefix '$prefix'")
         }
     }
 
-    fun copyToClipboard(paths: List<String>, isCut: Boolean) {
+    fun copyToClipboard(paths: List<String>, isCut: Boolean, tabId: String = _uiState.value.focusedTab.id) {
         if (paths.isEmpty()) return
+        clearSelection(tabId)
         _uiState.update {
             it.copy(
                 clipboard = ClipboardState(sourcePaths = paths, isCut = isCut),
-                selectedPaths = emptySet(),
-                isSelectionMode = false,
                 snackbarMessage = if (isCut) "${paths.size} item(s) cut — navigate and Paste"
                 else "${paths.size} item(s) copied — navigate and Paste"
             )
         }
     }
 
-    fun clearClipboard() {
-        _uiState.update { it.copy(clipboard = ClipboardState()) }
-    }
+    fun clearClipboard() = _uiState.update { it.copy(clipboard = ClipboardState()) }
 
-    fun pasteClipboardHere() {
+    fun pasteClipboardHere(targetTabId: String = _uiState.value.focusedTab.id) {
         val clip = _uiState.value.clipboard
         if (clip.isEmpty) return
-        val destDir = _uiState.value.currentDir
+        val destDir = _uiState.value.browserTabs.firstOrNull { it.id == targetTabId }?.currentDir
+            ?: _uiState.value.focusedTab.currentDir
         val sources = clip.sourcePaths.map { File(it) }
-        launchOperation(if (clip.isCut) "Moving files" else "Copying files") {
+        launchTask(if (clip.isCut) "Moving to ${destDir.name}" else "Copying to ${destDir.name}") { onProg ->
             FileSystemEngine.copyOrMoveItems(
                 sources = sources,
                 destDir = destDir,
-                isMove = clip.isCut
-            ) { name, done, total ->
-                updateProgress(name, done, total)
-            }
+                isMove = clip.isCut,
+                onProgress = onProg
+            )
             if (clip.isCut) clearClipboard()
-            refreshCurrentDirectory()
+            refreshAllOpenTabs()
             refreshArchivesHub()
             showMessage("${if (clip.isCut) "Moved" else "Copied"} ${sources.size} item(s)")
         }
     }
 
-    fun deletePaths(paths: List<String>) {
-        if (paths.isEmpty()) return
-        val files = paths.map { File(it) }
-        launchOperation("Deleting items") {
-            FileSystemEngine.deleteItems(files) { name, done, total ->
-                updateProgress(name, done, total)
-            }
-            clearSelection()
-            refreshCurrentDirectory()
+    fun transferToOtherPane(paths: List<String>, isMove: Boolean) {
+        val destTab = _uiState.value.oppositeTab ?: run {
+            showMessage("Enable Split-Pane mode to send directly to the other pane")
+            return
+        }
+        val sourceTabId = _uiState.value.focusedTab.id
+        val sources = paths.map { File(it) }.filter { it.exists() }
+        if (sources.isEmpty()) return
+        val destDir = destTab.currentDir
+        launchTask("${if (isMove) "Moving" else "Copying"} -> ${destTab.title}") { onProg ->
+            FileSystemEngine.copyOrMoveItems(
+                sources = sources,
+                destDir = destDir,
+                isMove = isMove,
+                onProgress = onProg
+            )
+            clearSelection(sourceTabId)
+            refreshAllOpenTabs()
             refreshArchivesHub()
-            showMessage("Deleted ${files.size} item(s)")
+            showMessage("${if (isMove) "Moved" else "Copied"} ${sources.size} item(s) to '${destTab.title}'")
         }
     }
 
-    // --- Archive Operations (ZArchiver Workflow) ---
+    fun deletePaths(paths: List<String>, forcePermanent: Boolean = false) {
+        if (paths.isEmpty()) return
+        val tabId = _uiState.value.focusedTab.id
+        val files = paths.map { File(it) }
+        val useTrash = _uiState.value.preferences.useTrashBin && !forcePermanent
+        if (useTrash) {
+            launchTask("Moving to Recycle Bin") { onProg ->
+                val moved = TrashManager.moveToTrash(appContext, files, onProg)
+                clearSelection(tabId)
+                refreshAllOpenTabs()
+                refreshArchivesHub()
+                refreshTrash()
+                showMessage("Moved $moved item(s) to Recycle Bin")
+            }
+        } else {
+            launchTask("Deleting permanently") { onProg ->
+                FileSystemEngine.deleteItems(files, onProg)
+                clearSelection(tabId)
+                refreshAllOpenTabs()
+                refreshArchivesHub()
+                showMessage("Permanently deleted ${files.size} item(s)")
+            }
+        }
+    }
+
+    // --- Archive Operations (Create, Extract, Batch Extract, Convert, Test) ---
 
     fun compressFiles(sourcePaths: List<String>, config: CreateArchiveConfig) {
+        val tabId = _uiState.value.focusedTab.id
         val sources = sourcePaths.map { File(it) }.filter { it.exists() }
         if (sources.isEmpty()) {
             showMessage("No files selected to compress.")
             return
         }
-        val destDir = _uiState.value.currentDir
-        launchOperation("Compressing ${config.format.label}") {
+        val destDir = _uiState.value.focusedTab.currentDir
+        launchTask("Compressing ${config.format.label}") { onProg ->
             val outFile = ArchiveEngine.createArchive(
                 sources = sources,
                 destinationDir = destDir,
-                config = config
-            ) { current, done, total ->
-                updateProgress(current, done, total)
-            }
-            clearSelection()
-            refreshCurrentDirectory()
+                config = config,
+                onProgress = onProg
+            )
+            clearSelection(tabId)
+            refreshAllOpenTabs()
             refreshArchivesHub()
             showMessage("Created '${outFile.name}' (${FileSystemEngine.formatBytes(outFile.length())})")
         }
     }
 
     fun extractArchiveHere(archiveFile: File, password: String? = null) {
-        val destDir = archiveFile.parentFile ?: _uiState.value.currentDir
+        val destDir = archiveFile.parentFile ?: _uiState.value.focusedTab.currentDir
         performExtract(archiveFile, destDir, password, selectedEntries = null)
     }
 
     fun extractArchiveToSubfolder(archiveFile: File, password: String? = null) {
-        val parent = archiveFile.parentFile ?: _uiState.value.currentDir
-        val folderName = archiveFile.name
-            .removeSuffix(".tar.gz")
-            .removeSuffix(".tgz")
-            .substringBeforeLast('.')
-            .ifBlank { "${archiveFile.name}_extracted" }
+        val parent = archiveFile.parentFile ?: _uiState.value.focusedTab.currentDir
+        val folderName = stripArchiveExtension(archiveFile.name)
         val destDir = FileSystemEngine.resolveUniqueFile(parent, folderName)
+        performExtract(archiveFile, destDir, password, selectedEntries = null)
+    }
+
+    fun extractArchiveToOtherPane(archiveFile: File, password: String? = null) {
+        val destTab = _uiState.value.oppositeTab ?: run {
+            extractArchiveToSubfolder(archiveFile, password)
+            return
+        }
+        val destDir = FileSystemEngine.resolveUniqueFile(destTab.currentDir, stripArchiveExtension(archiveFile.name))
         performExtract(archiveFile, destDir, password, selectedEntries = null)
     }
 
@@ -528,23 +676,97 @@ class FerroxViewModel(application: Application) : AndroidViewModel(application) 
         performExtract(archiveFile, destDir, password, selectedEntries)
     }
 
+    fun batchExtractArchives(paths: List<String>) {
+        val archives = paths.map { File(it) }.filter { it.isFile && ArchiveFormat.detect(it.name) != null }
+        if (archives.isEmpty()) {
+            showMessage("No supported archives selected.")
+            return
+        }
+        val tabId = _uiState.value.focusedTab.id
+        launchTask("Batch extracting ${archives.size} archives") { onProg ->
+            var succeeded = 0
+            archives.forEachIndexed { idx, archive ->
+                onProg(archive.name, idx + 1, archives.size)
+                val parent = archive.parentFile ?: _uiState.value.focusedTab.currentDir
+                val destDir = FileSystemEngine.resolveUniqueFile(parent, stripArchiveExtension(archive.name))
+                runCatching {
+                    ArchiveEngine.extractArchive(archiveFile = archive, destDir = destDir)
+                }.onSuccess { succeeded++ }
+            }
+            clearSelection(tabId)
+            refreshAllOpenTabs()
+            showMessage("Batch extracted $succeeded of ${archives.size} archive(s)")
+        }
+    }
+
+    fun openConvertArchiveDialog(item: FileItem) {
+        _uiState.update { it.copy(convertArchiveTarget = item) }
+    }
+
+    fun dismissConvertArchiveDialog() {
+        _uiState.update { it.copy(convertArchiveTarget = null) }
+    }
+
+    fun convertArchive(sourceArchive: File, targetConfig: CreateArchiveConfig, sourcePassword: String? = null) {
+        val destDir = sourceArchive.parentFile ?: _uiState.value.focusedTab.currentDir
+        dismissConvertArchiveDialog()
+        launchTask("Converting -> ${targetConfig.format.label}") { onProg ->
+            try {
+                val outFile = ArchiveEngine.convertArchive(
+                    sourceArchive = sourceArchive,
+                    destDir = destDir,
+                    targetConfig = targetConfig,
+                    sourcePassword = sourcePassword,
+                    onProgress = onProg
+                )
+                refreshAllOpenTabs()
+                refreshArchivesHub()
+                showMessage("Converted to '${outFile.name}' (${FileSystemEngine.formatBytes(outFile.length())})")
+            } catch (e: ArchivePasswordRequiredException) {
+                _uiState.update {
+                    it.copy(
+                        passwordPrompt = PasswordPromptRequest(
+                            archiveFile = sourceArchive,
+                            title = "Source password for ${sourceArchive.name}",
+                            errorMessage = e.message,
+                            onSubmit = { enteredPwd ->
+                                dismissPasswordPrompt()
+                                convertArchive(sourceArchive, targetConfig, enteredPwd)
+                            }
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun stripArchiveExtension(fileName: String): String {
+        val lower = fileName.lowercase()
+        val compoundSuffixes = listOf(".tar.gz", ".tar.zst", ".tar.bz2", ".tar.xz", ".tgz", ".tzst", ".tbz2", ".txz")
+        for (s in compoundSuffixes) {
+            if (lower.endsWith(s)) {
+                return fileName.dropLast(s.length).ifBlank { "${fileName}_extracted" }
+            }
+        }
+        return fileName.substringBeforeLast('.').ifBlank { "${fileName}_extracted" }
+    }
+
     private fun performExtract(
         archiveFile: File,
         destDir: File,
         password: String?,
         selectedEntries: Set<String>?
     ) {
-        launchOperation("Extracting ${archiveFile.name}") {
+        launchTask("Extracting ${archiveFile.name}") { onProg ->
             try {
                 val count = ArchiveEngine.extractArchive(
                     archiveFile = archiveFile,
                     destDir = destDir,
                     password = password,
-                    selectedEntryPaths = selectedEntries
-                ) { current, done, total ->
-                    updateProgress(current, done, total)
-                }
-                refreshCurrentDirectory()
+                    selectedEntryPaths = selectedEntries,
+                    onProgress = onProg
+                )
+                refreshAllOpenTabs()
                 showMessage("Extracted $count item(s) to '${destDir.name}'")
             } catch (e: ArchivePasswordRequiredException) {
                 _uiState.update {
@@ -565,7 +787,7 @@ class FerroxViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun testArchiveIntegrity(archiveFile: File, password: String? = null) {
-        launchOperation("Testing ${archiveFile.name}", indeterminate = true) {
+        launchTask("Testing ${archiveFile.name}", indeterminate = true) { _ ->
             try {
                 val result = ArchiveEngine.testArchive(archiveFile, password)
                 _uiState.update { it.copy(archiveTestResult = result) }
@@ -587,13 +809,8 @@ class FerroxViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun dismissArchiveTestResult() {
-        _uiState.update { it.copy(archiveTestResult = null) }
-    }
-
-    fun dismissPasswordPrompt() {
-        _uiState.update { it.copy(passwordPrompt = null) }
-    }
+    fun dismissArchiveTestResult() = _uiState.update { it.copy(archiveTestResult = null) }
+    fun dismissPasswordPrompt() = _uiState.update { it.copy(passwordPrompt = null) }
 
     // --- In-Archive Virtual Browser ---
 
@@ -613,43 +830,41 @@ class FerroxViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 )
             }
-            runCatching {
-                ArchiveEngine.listEntries(archiveFile, password)
-            }.onSuccess { entries ->
-                _uiState.update { state ->
-                    state.copy(
-                        archiveBrowser = state.archiveBrowser?.copy(
-                            allEntries = entries,
-                            isLoading = false
-                        )
-                    )
-                }
-            }.onFailure { err ->
-                _uiState.update { it.copy(archiveBrowser = null) }
-                if (err is ArchivePasswordRequiredException) {
-                    _uiState.update {
-                        it.copy(
-                            passwordPrompt = PasswordPromptRequest(
-                                archiveFile = archiveFile,
-                                title = "Password for ${archiveFile.name}",
-                                errorMessage = err.message,
-                                onSubmit = { enteredPwd ->
-                                    dismissPasswordPrompt()
-                                    openArchiveBrowser(archiveFile, enteredPwd)
-                                }
+            runCatching { ArchiveEngine.listEntries(archiveFile, password) }
+                .onSuccess { entries ->
+                    _uiState.update { state ->
+                        state.copy(
+                            archiveBrowser = state.archiveBrowser?.copy(
+                                allEntries = entries,
+                                isLoading = false
                             )
                         )
                     }
-                } else {
-                    showMessage("Failed to open archive: ${err.message ?: "Corrupt archive"}")
                 }
-            }
+                .onFailure { err ->
+                    _uiState.update { it.copy(archiveBrowser = null) }
+                    if (err is ArchivePasswordRequiredException) {
+                        _uiState.update {
+                            it.copy(
+                                passwordPrompt = PasswordPromptRequest(
+                                    archiveFile = archiveFile,
+                                    title = "Password for ${archiveFile.name}",
+                                    errorMessage = err.message,
+                                    onSubmit = { enteredPwd ->
+                                        dismissPasswordPrompt()
+                                        openArchiveBrowser(archiveFile, enteredPwd)
+                                    }
+                                )
+                            )
+                        }
+                    } else {
+                        showMessage("Failed to open archive: ${err.message ?: "Corrupt archive"}")
+                    }
+                }
         }
     }
 
-    fun closeArchiveBrowser() {
-        _uiState.update { it.copy(archiveBrowser = null) }
-    }
+    fun closeArchiveBrowser() = _uiState.update { it.copy(archiveBrowser = null) }
 
     fun navigateInsideArchive(internalPath: String) {
         _uiState.update { state ->
@@ -665,8 +880,7 @@ class FerroxViewModel(application: Application) : AndroidViewModel(application) 
     fun navigateUpInsideArchive(): Boolean {
         val browser = _uiState.value.archiveBrowser ?: return false
         if (!browser.canNavigateUpInside) return false
-        val parent = browser.currentInternalPath.substringBeforeLast('/', "")
-        navigateInsideArchive(parent)
+        navigateInsideArchive(browser.currentInternalPath.substringBeforeLast('/', ""))
         return true
     }
 
@@ -682,7 +896,7 @@ class FerroxViewModel(application: Application) : AndroidViewModel(application) 
     fun previewArchiveEntry(entry: ArchiveEntryItem, passwordOverride: String? = null) {
         val browser = _uiState.value.archiveBrowser ?: return
         val pwd = passwordOverride ?: browser.password
-        launchOperation("Reading ${entry.name}", indeterminate = true) {
+        launchTask("Reading ${entry.name}", indeterminate = true) { _ ->
             try {
                 val bytes = ArchiveEngine.readEntryPreviewBytes(
                     archiveFile = browser.archiveFile,
@@ -739,17 +953,17 @@ class FerroxViewModel(application: Application) : AndroidViewModel(application) 
         val browser = _uiState.value.archiveBrowser ?: return
         if (!browser.canMutateZip || browser.selectedEntryPaths.isEmpty()) return
         val targets = browser.selectedEntryPaths
-        launchOperation("Updating ${browser.archiveFile.name}", indeterminate = true) {
+        launchTask("Updating ${browser.archiveFile.name}", indeterminate = true) { _ ->
             ArchiveEngine.removeEntriesFromZip(browser.archiveFile, targets, browser.password)
             openArchiveBrowser(browser.archiveFile, browser.password)
-            refreshCurrentDirectory()
+            refreshAllOpenTabs()
             showMessage("Removed ${targets.size} entry(s) from archive")
         }
     }
 
     fun extractSelectedEntriesFromOpenArchive() {
         val browser = _uiState.value.archiveBrowser ?: return
-        val destDir = browser.archiveFile.parentFile ?: _uiState.value.currentDir
+        val destDir = browser.archiveFile.parentFile ?: _uiState.value.focusedTab.currentDir
         val selected = browser.selectedEntryPaths.takeIf { it.isNotEmpty() }
         performExtract(browser.archiveFile, destDir, browser.password, selected)
     }
@@ -760,7 +974,7 @@ class FerroxViewModel(application: Application) : AndroidViewModel(application) 
         if (!browser.canMutateZip || clip.isEmpty) return
         val filesToAdd = clip.sourcePaths.map { File(it) }.filter { it.exists() }
         if (filesToAdd.isEmpty()) return
-        launchOperation("Adding ${filesToAdd.size} item(s) to ${browser.archiveFile.name}", indeterminate = true) {
+        launchTask("Adding ${filesToAdd.size} item(s) to ${browser.archiveFile.name}", indeterminate = true) { _ ->
             ArchiveEngine.addFilesToZip(
                 archiveFile = browser.archiveFile,
                 filesToAdd = filesToAdd,
@@ -769,33 +983,31 @@ class FerroxViewModel(application: Application) : AndroidViewModel(application) 
             )
             if (clip.isCut) clearClipboard()
             openArchiveBrowser(browser.archiveFile, browser.password)
-            refreshCurrentDirectory()
+            refreshAllOpenTabs()
             showMessage("Added ${filesToAdd.size} item(s) to '${browser.archiveFile.name}'")
         }
     }
 
-    // --- Built-in Viewers & Properties / Checksum Inspector ---
+    // --- Built-in Viewers (Text, Image, Hex, PDF, Audio, Video) ---
 
     fun openTextViewer(file: File) {
         viewModelScope.launch {
-            runCatching {
-                FileSystemEngine.readTextPreview(file)
-            }.onSuccess { (text, truncated) ->
-                _uiState.update {
-                    it.copy(
-                        activeViewer = FileViewerState.TextViewer(
-                            title = file.name,
-                            subtitle = "${FileSystemEngine.formatBytes(file.length())} · UTF-8",
-                            file = file,
-                            content = text,
-                            isTruncated = truncated,
-                            isEditable = file.canWrite() && !truncated
+            runCatching { FileSystemEngine.readTextPreview(file) }
+                .onSuccess { (text, truncated) ->
+                    _uiState.update {
+                        it.copy(
+                            activeViewer = FileViewerState.TextViewer(
+                                title = file.name,
+                                subtitle = "${FileSystemEngine.formatBytes(file.length())} · UTF-8",
+                                file = file,
+                                content = text,
+                                isTruncated = truncated,
+                                isEditable = file.canWrite() && !truncated
+                            )
                         )
-                    )
+                    }
                 }
-            }.onFailure {
-                showMessage("Could not open text file: ${it.message}")
-            }
+                .onFailure { showMessage("Could not open text file: ${it.message}") }
         }
     }
 
@@ -810,23 +1022,21 @@ class FerroxViewModel(application: Application) : AndroidViewModel(application) 
         val viewer = _uiState.value.activeViewer as? FileViewerState.TextViewer ?: return
         val file = viewer.file ?: return
         viewModelScope.launch {
-            runCatching {
-                FileSystemEngine.saveTextFile(file, viewer.content)
-            }.onSuccess {
-                _uiState.update { state ->
-                    val current = state.activeViewer as? FileViewerState.TextViewer
-                    state.copy(
-                        activeViewer = current?.copy(
-                            isDirty = false,
-                            subtitle = "${FileSystemEngine.formatBytes(file.length())} · Saved"
+            runCatching { FileSystemEngine.saveTextFile(file, viewer.content) }
+                .onSuccess {
+                    _uiState.update { state ->
+                        val current = state.activeViewer as? FileViewerState.TextViewer
+                        state.copy(
+                            activeViewer = current?.copy(
+                                isDirty = false,
+                                subtitle = "${FileSystemEngine.formatBytes(file.length())} · Saved"
+                            )
                         )
-                    )
+                    }
+                    refreshAllOpenTabs()
+                    showMessage("Saved '${file.name}'")
                 }
-                refreshCurrentDirectory()
-                showMessage("Saved '${file.name}'")
-            }.onFailure {
-                showMessage("Save failed: ${it.message}")
-            }
+                .onFailure { showMessage("Save failed: ${it.message}") }
         }
     }
 
@@ -842,50 +1052,90 @@ class FerroxViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun openHexViewer(file: File) {
-        viewModelScope.launch {
-            runCatching {
-                FileSystemEngine.readHexPreview(file)
-            }.onSuccess { lines ->
-                _uiState.update {
-                    it.copy(
-                        activeViewer = FileViewerState.HexViewer(
-                            title = file.name,
-                            subtitle = "${FileSystemEngine.formatBytes(file.length())} · First 16 KB",
-                            lines = lines,
-                            totalBytes = file.length()
-                        )
-                    )
-                }
-            }.onFailure {
-                showMessage("Hex viewer failed: ${it.message}")
-            }
+    fun openPdfViewer(file: File) {
+        _uiState.update {
+            it.copy(
+                activeViewer = FileViewerState.PdfViewer(
+                    title = file.name,
+                    subtitle = "${FileSystemEngine.formatBytes(file.length())} · PDF Document",
+                    file = file
+                )
+            )
         }
     }
 
-    fun closeViewer() {
-        _uiState.update { it.copy(activeViewer = null) }
+    fun openAudioViewer(file: File) {
+        _uiState.update {
+            it.copy(
+                activeViewer = FileViewerState.AudioViewer(
+                    title = file.name,
+                    subtitle = "${FileSystemEngine.formatBytes(file.length())} · ${file.extension.uppercase()} Audio",
+                    file = file
+                )
+            )
+        }
     }
+
+    fun openVideoViewer(file: File) {
+        _uiState.update {
+            it.copy(
+                activeViewer = FileViewerState.VideoViewer(
+                    title = file.name,
+                    subtitle = "${FileSystemEngine.formatBytes(file.length())} · ${file.extension.uppercase()} Video",
+                    file = file
+                )
+            )
+        }
+    }
+
+    fun openHexViewer(file: File) {
+        viewModelScope.launch {
+            runCatching { FileSystemEngine.readHexPreview(file) }
+                .onSuccess { lines ->
+                    _uiState.update {
+                        it.copy(
+                            activeViewer = FileViewerState.HexViewer(
+                                title = file.name,
+                                subtitle = "${FileSystemEngine.formatBytes(file.length())} · First 16 KB",
+                                lines = lines,
+                                totalBytes = file.length()
+                            )
+                        )
+                    }
+                }
+                .onFailure { showMessage("Hex viewer failed: ${it.message}") }
+        }
+    }
+
+    fun closeViewer() = _uiState.update { it.copy(activeViewer = null) }
+
+    // --- Properties & Checksums ---
 
     fun openPropertiesSheet(item: FileItem) {
         _uiState.update { it.copy(propertiesSheet = PropertiesSheetState(item = item)) }
-        if (item.isDirectory && item.childCount < 0) {
-            viewModelScope.launch {
-                val counted = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    FileSystemEngine.toFileItem(item.file, countChildren = true)
-                }
-                _uiState.update { state ->
-                    if (state.propertiesSheet?.item?.path == item.path) {
-                        state.copy(propertiesSheet = state.propertiesSheet.copy(item = counted))
-                    } else state
-                }
+        viewModelScope.launch {
+            val enriched = withContext(Dispatchers.IO) {
+                FileSystemEngine.toFileItem(
+                    file = item.file,
+                    countChildren = item.isDirectory,
+                    includePermissions = true
+                )
+            }
+            val totalSize = if (item.isDirectory) FileSystemEngine.computeDirectorySize(item.file) else null
+            _uiState.update { state ->
+                if (state.propertiesSheet?.item?.path == item.path) {
+                    state.copy(
+                        propertiesSheet = state.propertiesSheet.copy(
+                            item = enriched,
+                            computedFolderSize = totalSize
+                        )
+                    )
+                } else state
             }
         }
     }
 
-    fun closePropertiesSheet() {
-        _uiState.update { it.copy(propertiesSheet = null) }
-    }
+    fun closePropertiesSheet() = _uiState.update { it.copy(propertiesSheet = null) }
 
     fun computeHashesForProperties() {
         val prop = _uiState.value.propertiesSheet ?: return
@@ -894,28 +1144,158 @@ class FerroxViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(propertiesSheet = prop.copy(isComputingHashes = true, hashError = null))
             }
-            runCatching {
-                FileSystemEngine.computeHashes(prop.item.file)
-            }.onSuccess { hashes ->
-                _uiState.update { state ->
-                    state.copy(
-                        propertiesSheet = state.propertiesSheet?.copy(
-                            hashes = hashes,
-                            isComputingHashes = false
+            runCatching { FileSystemEngine.computeHashes(prop.item.file) }
+                .onSuccess { hashes ->
+                    _uiState.update { state ->
+                        state.copy(
+                            propertiesSheet = state.propertiesSheet?.copy(
+                                hashes = hashes,
+                                isComputingHashes = false
+                            )
                         )
-                    )
+                    }
                 }
-            }.onFailure { err ->
-                _uiState.update { state ->
-                    state.copy(
-                        propertiesSheet = state.propertiesSheet?.copy(
-                            isComputingHashes = false,
-                            hashError = err.message ?: "Checksum calculation failed"
+                .onFailure { err ->
+                    _uiState.update { state ->
+                        state.copy(
+                            propertiesSheet = state.propertiesSheet?.copy(
+                                isComputingHashes = false,
+                                hashError = err.message ?: "Checksum calculation failed"
+                            )
                         )
-                    )
+                    }
                 }
-            }
         }
+    }
+
+    // --- APK Inspector ---
+
+    fun inspectApk(apkFile: File) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isInspectingApk = true) }
+            runCatching { ApkInspector.inspectApk(appContext, apkFile) }
+                .onSuccess { info ->
+                    _uiState.update { it.copy(apkInspection = info, isInspectingApk = false) }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isInspectingApk = false) }
+                    showMessage(err.message ?: "Could not inspect APK")
+                }
+        }
+    }
+
+    fun closeApkInspector() = _uiState.update { it.copy(apkInspection = null) }
+
+    // --- Recycle Bin / Trash ---
+
+    fun openTrashBin() {
+        _uiState.update { it.copy(isTrashOpen = true) }
+        refreshTrash()
+    }
+
+    fun closeTrashBin() = _uiState.update { it.copy(isTrashOpen = false) }
+
+    fun refreshTrash() {
+        viewModelScope.launch {
+            val items = runCatching { TrashManager.listTrash(appContext) }.getOrDefault(emptyList())
+            _uiState.update { it.copy(trashItems = items) }
+        }
+    }
+
+    fun restoreTrashItem(item: TrashItem) {
+        launchTask("Restoring ${item.originalName}", indeterminate = true) { _ ->
+            val restored = TrashManager.restoreItem(appContext, item)
+            refreshTrash()
+            refreshAllOpenTabs()
+            showMessage("Restored '${restored.name}'")
+        }
+    }
+
+    fun deleteTrashItemPermanently(item: TrashItem) {
+        viewModelScope.launch {
+            TrashManager.deletePermanently(appContext, item)
+            refreshTrash()
+            showMessage("Permanently removed '${item.originalName}'")
+        }
+    }
+
+    fun emptyTrash() {
+        launchTask("Emptying Recycle Bin", indeterminate = true) { _ ->
+            val count = TrashManager.emptyTrash(appContext)
+            refreshTrash()
+            showMessage("Emptied $count item(s) from Recycle Bin")
+        }
+    }
+
+    // --- Duplicate & Empty Folder Cleaner ---
+
+    fun openCleaner() {
+        _uiState.update { it.copy(isCleanerOpen = true) }
+        runCleanerScan()
+    }
+
+    fun closeCleaner() = _uiState.update { it.copy(isCleanerOpen = false) }
+
+    fun runCleanerScan() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isScanningCleaner = true) }
+            val hasAccess = FileSystemEngine.hasAllFilesAccess()
+            val rootDir = if (hasAccess) FileSystemEngine.getInternalStorageDir()
+            else FileSystemEngine.getAppWorkspaceDir(appContext)
+            val label = if (hasAccess) "Internal Storage" else "Ferrox Workspace"
+            val result = runCatching {
+                CleanerEngine.scanForDuplicatesAndEmptyFolders(rootDir, label)
+            }.getOrNull()
+            _uiState.update { it.copy(cleanerResult = result, isScanningCleaner = false) }
+        }
+    }
+
+    fun cleanDuplicateGroup(group: DuplicateGroup) {
+        val copiesToDelete = group.files.drop(1).map { it.file }
+        if (copiesToDelete.isEmpty()) return
+        launchTask("Cleaning duplicate copies") { onProg ->
+            if (_uiState.value.preferences.useTrashBin) {
+                TrashManager.moveToTrash(appContext, copiesToDelete, onProg)
+            } else {
+                FileSystemEngine.deleteItems(copiesToDelete, onProg)
+            }
+            refreshTrash()
+            refreshAllOpenTabs()
+            runCleanerScan()
+            showMessage("Cleaned ${copiesToDelete.size} duplicate copy(s)")
+        }
+    }
+
+    fun cleanAllEmptyFolders() {
+        val empty = _uiState.value.cleanerResult?.emptyFolders ?: return
+        if (empty.isEmpty()) return
+        launchTask("Removing empty folders") { onProg ->
+            FileSystemEngine.deleteItems(empty.map { it.file }, onProg)
+            refreshAllOpenTabs()
+            runCleanerScan()
+            showMessage("Removed ${empty.size} empty folder(s)")
+        }
+    }
+
+    // --- Local Wi-Fi / LAN Transfer ---
+
+    fun openLanTransfer() = _uiState.update { it.copy(isLanTransferOpen = true) }
+    fun closeLanTransfer() = _uiState.update { it.copy(isLanTransferOpen = false) }
+
+    fun toggleLanServer() {
+        if (_uiState.value.lanServerState.isRunning) {
+            lanServer.stop()
+            showMessage("Wi-Fi file server stopped")
+        } else {
+            val root = _uiState.value.focusedTab.currentDir
+            lanServer.start(root)
+        }
+    }
+
+    fun switchLanServerToCurrentFolder() {
+        val root = _uiState.value.focusedTab.currentDir
+        lanServer.start(root)
+        showMessage("Sharing '${root.name}' over Wi-Fi")
     }
 
     // --- Archives Hub & Storage Analyzer ---
@@ -939,9 +1319,7 @@ class FerroxViewModel(application: Application) : AndroidViewModel(application) 
             val rootDir = if (hasAccess) FileSystemEngine.getInternalStorageDir()
             else FileSystemEngine.getAppWorkspaceDir(appContext)
             val label = if (hasAccess) "Internal Storage" else "Ferrox Workspace"
-            val summary = runCatching {
-                FileSystemEngine.analyzeStorage(rootDir, label)
-            }.getOrNull()
+            val summary = runCatching { FileSystemEngine.analyzeStorage(rootDir, label) }.getOrNull()
             _uiState.update { it.copy(storageSummary = summary, isAnalyzingStorage = false) }
         }
     }
@@ -949,6 +1327,9 @@ class FerroxViewModel(application: Application) : AndroidViewModel(application) 
     // --- Preferences ---
 
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { prefs.setThemeMode(mode) }
+    fun setAccentPalette(palette: AccentPalette) = viewModelScope.launch { prefs.setAccentPalette(palette) }
+    fun setRowDensity(density: RowDensity) = viewModelScope.launch { prefs.setRowDensity(density) }
+    fun setUseTrashBin(enabled: Boolean) = viewModelScope.launch { prefs.setUseTrashBin(enabled) }
     fun setViewMode(mode: ViewMode) = viewModelScope.launch { prefs.setViewMode(mode) }
     fun toggleViewMode() {
         val next = if (_uiState.value.preferences.viewMode == ViewMode.LIST) ViewMode.GRID else ViewMode.LIST
@@ -959,60 +1340,69 @@ class FerroxViewModel(application: Application) : AndroidViewModel(application) 
     fun setShowHidden(enabled: Boolean) = viewModelScope.launch { prefs.setShowHidden(enabled) }
     fun setConfirmBeforeDelete(enabled: Boolean) = viewModelScope.launch { prefs.setConfirmBeforeDelete(enabled) }
     fun toggleCurrentFolderBookmark() = viewModelScope.launch {
-        val path = _uiState.value.currentDirPath
-        prefs.toggleBookmark(path)
+        prefs.toggleBookmark(_uiState.value.focusedTab.currentDirPath)
     }
     fun addSafTreeUri(uriString: String) = viewModelScope.launch { prefs.addSafTreeUri(uriString) }
     fun removeSafTreeUri(uriString: String) = viewModelScope.launch { prefs.removeSafTreeUri(uriString) }
 
-    // --- Operation Progress Wrapper ---
+    // --- Concurrent Background Task Queue ---
 
-    fun cancelActiveOperation() {
-        activeOperationJob?.cancel()
-        activeOperationJob = null
-        _uiState.update { it.copy(operationProgress = null, snackbarMessage = "Operation cancelled") }
-    }
-
-    private fun updateProgress(currentItem: String, processed: Int, total: Int) {
-        val fraction = if (total > 0) (processed.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+    fun cancelTask(taskId: String) {
+        taskJobs.remove(taskId)?.cancel()
         _uiState.update { state ->
             state.copy(
-                operationProgress = state.operationProgress?.copy(
-                    currentItem = currentItem,
-                    processedCount = processed,
-                    totalCount = total,
-                    progressFraction = fraction,
-                    isIndeterminate = false
-                )
+                activeTasks = state.activeTasks.filterNot { it.id == taskId },
+                snackbarMessage = "Task cancelled"
             )
         }
     }
 
-    private fun launchOperation(
+    private fun updateTaskProgress(taskId: String, currentItem: String, processed: Int, total: Int) {
+        val fraction = if (total > 0) (processed.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+        _uiState.update { state ->
+            state.copy(
+                activeTasks = state.activeTasks.map { task ->
+                    if (task.id == taskId) {
+                        task.copy(
+                            currentItem = currentItem,
+                            processedCount = processed,
+                            totalCount = total,
+                            progressFraction = fraction,
+                            isIndeterminate = false
+                        )
+                    } else task
+                }
+            )
+        }
+    }
+
+    private fun launchTask(
         title: String,
         indeterminate: Boolean = false,
-        block: suspend () -> Unit
+        block: suspend (onProgress: (String, Int, Int) -> Unit) -> Unit
     ) {
-        activeOperationJob?.cancel()
-        activeOperationJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    operationProgress = OperationProgress(
-                        title = title,
-                        currentItem = "Preparing…",
-                        isIndeterminate = indeterminate
-                    )
-                )
-            }
+        val taskId = "task_${UUID.randomUUID().toString().take(8)}"
+        val initialTask = BackgroundTask(
+            id = taskId,
+            title = title,
+            currentItem = "Preparing…",
+            isIndeterminate = indeterminate
+        )
+        _uiState.update { it.copy(activeTasks = it.activeTasks + initialTask) }
+        val job = viewModelScope.launch {
             try {
-                block()
+                block { item, done, total -> updateTaskProgress(taskId, item, done, total) }
             } catch (_: CancellationException) {
-                // Handled by cancelActiveOperation
+                // Handled cleanly
             } catch (e: Exception) {
                 showMessage(e.message ?: "Operation failed")
             } finally {
-                _uiState.update { it.copy(operationProgress = null) }
+                taskJobs.remove(taskId)
+                _uiState.update { state ->
+                    state.copy(activeTasks = state.activeTasks.filterNot { it.id == taskId })
+                }
             }
         }
+        taskJobs[taskId] = job
     }
 }

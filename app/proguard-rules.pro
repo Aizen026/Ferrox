@@ -3,7 +3,15 @@
     *;
 }
 
-# Keep Zip4j & Apache Commons Compress codecs used reflectively or via service loaders
+# Keep Zstd-JNI native bindings
+-keep class com.github.luben.zstd.** { *; }
+-dontwarn com.github.luben.zstd.**
+
+# Keep Junrar, Zip4j & Apache Commons Compress codecs
+-keep class com.github.junrar.** { *; }
+-dontwarn com.github.junrar.**
+-dontwarn org.slf4j.**
+
 -keep class net.lingala.zip4j.** { *; }
 -dontwarn net.lingala.zip4j.**
 

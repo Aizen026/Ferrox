@@ -44,6 +44,9 @@ zip4j = "2.11.5"
 documentfile = "1.1.0"
 commonsCompress = "1.27.1"
 tukaaniXz = "1.10"
+junrar = "7.5.5"
+zstdJni = "1.5.6-6"
+zxingCore = "3.5.3"
 
 
 [libraries]
@@ -102,6 +105,9 @@ zip4j = { group = "net.lingala.zip4j", name = "zip4j", version.ref = "zip4j" }
 androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version.ref = "documentfile" }
 commons-compress = { group = "org.apache.commons", name = "commons-compress", version.ref = "commonsCompress" }
 tukaani-xz = { group = "org.tukaani", name = "xz", version.ref = "tukaaniXz" }
+junrar = { group = "com.github.junrar", name = "junrar", version.ref = "junrar" }
+zstd-jni = { group = "com.github.luben", name = "zstd-jni", version.ref = "zstdJni" }
+zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }
 
 
 [plugins]

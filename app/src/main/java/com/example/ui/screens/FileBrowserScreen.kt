@@ -3,14 +3,18 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,6 +26,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -40,6 +45,7 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -47,7 +53,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +64,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,38 +79,51 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.engine.FileSystemEngine
+import com.example.model.ArchiveFormat
+import com.example.model.BrowserTab
 import com.example.model.FileCategory
 import com.example.model.FileItem
+import com.example.model.RowDensity
 import com.example.model.ViewMode
-import com.example.ui.components.ActiveOperationBanner
 import com.example.ui.components.ArchiveFormatPill
 import com.example.ui.components.BreadcrumbPathBar
+import com.example.ui.components.BrowserTabStrip
 import com.example.ui.components.ClipboardPastePill
+import com.example.ui.components.ConcurrentTasksTray
 import com.example.ui.components.FileTypeBadge
 import com.example.ui.components.SelectionActionDock
 import com.example.ui.theme.MonoSmallStyle
 import com.example.viewmodel.FerroxUiState
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+private val RowBadgeShape = RoundedCornerShape(12.dp)
+private val GridTileShape = RoundedCornerShape(16.dp)
+private val SplitPaneShape = RoundedCornerShape(14.dp)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FileBrowserScreen(
     uiState: FerroxUiState,
-    canNavigateUp: Boolean,
-    onNavigateUp: () -> Unit,
-    onNavigateTo: (String) -> Unit,
+    onNavigateUpForTab: (String) -> Unit,
+    onNavigateToForTab: (String, String) -> Unit,
+    onSelectBrowserTab: (String) -> Unit,
+    onAddBrowserTab: () -> Unit,
+    onCloseBrowserTab: (String) -> Unit,
+    onToggleSplitPane: () -> Unit,
+    onFocusPane: (Int) -> Unit,
     onToggleSearch: (Boolean) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onSearchCategoryChange: (FileCategory?) -> Unit,
     onToggleViewMode: () -> Unit,
     onOpenSortSheet: () -> Unit,
+    onOpenLanTransfer: () -> Unit,
     onToggleBookmark: () -> Unit,
     onToggleSelectionMode: () -> Unit,
-    onToggleItemSelection: (String) -> Unit,
+    onToggleItemSelection: (String, String) -> Unit,
     onSelectAll: () -> Unit,
     onInvertSelection: () -> Unit,
     onClearSelection: () -> Unit,
     onBatchRenameSelected: () -> Unit,
-    onItemClick: (FileItem) -> Unit,
+    onItemClick: (FileItem, String) -> Unit,
     onItemMoreClick: (FileItem) -> Unit,
     onRequestAllFilesAccess: () -> Unit,
     onImportFileClick: () -> Unit,
@@ -113,19 +132,20 @@ fun FileBrowserScreen(
     onCopySelected: () -> Unit,
     onCutSelected: () -> Unit,
     onCompressSelected: () -> Unit,
+    onBatchExtractSelected: () -> Unit,
+    onSendToOtherPane: () -> Unit,
     onDeleteSelected: () -> Unit,
     onShareSelected: () -> Unit,
     onPasteHere: () -> Unit,
     onClearClipboard: () -> Unit,
-    onCancelOperation: () -> Unit,
+    onCancelTask: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showFabMenu by remember { mutableStateOf(false) }
-    val haptics = LocalHapticFeedback.current
-    val displayedItems = if (uiState.isSearchActive) uiState.searchResults else uiState.files
-    val folderCount = remember(displayedItems) { displayedItems.count { it.isDirectory } }
-    val fileCount = remember(displayedItems) { displayedItems.count { !it.isDirectory } }
-    val totalFileBytes = remember(displayedItems) { displayedItems.sumOf { it.sizeBytes } }
+    val focusedTab = uiState.focusedTab
+    val hasArchivesSelected = remember(focusedTab.selectedPaths) {
+        focusedTab.selectedPaths.any { ArchiveFormat.detect(it.substringAfterLast('/')) != null }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -197,6 +217,17 @@ fun FileBrowserScreen(
                     },
                     actions = {
                         IconButton(
+                            onClick = onOpenLanTransfer,
+                            modifier = Modifier.testTag("top_lan_transfer_button")
+                        ) {
+                            Icon(
+                                Icons.Filled.Wifi,
+                                contentDescription = "Local Wi-Fi transfer",
+                                tint = if (uiState.lanServerState.isRunning) MaterialTheme.colorScheme.secondary
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
                             onClick = { onToggleSearch(!uiState.isSearchActive) },
                             modifier = Modifier.testTag("search_toggle_button")
                         ) {
@@ -243,6 +274,19 @@ fun FileBrowserScreen(
                 )
             }
 
+            // Multi-Tab & Split-Pane Workspace Strip
+            BrowserTabStrip(
+                tabs = uiState.browserTabs,
+                primaryTabId = uiState.primaryTab.id,
+                secondaryTabId = uiState.secondaryTab?.id,
+                isSplitPane = uiState.isSplitPane,
+                focusedPane = uiState.focusedPane,
+                onSelectTab = onSelectBrowserTab,
+                onAddTab = onAddBrowserTab,
+                onCloseTab = onCloseBrowserTab,
+                onToggleSplitPane = onToggleSplitPane
+            )
+
             // Expandable Search Bar + Category Filters
             AnimatedVisibility(visible = uiState.isSearchActive) {
                 Column(
@@ -283,7 +327,8 @@ fun FileBrowserScreen(
                             FileCategory.FOLDER,
                             FileCategory.CODE,
                             FileCategory.IMAGE,
-                            FileCategory.DOCUMENT
+                            FileCategory.DOCUMENT,
+                            FileCategory.APK
                         ).forEach { cat ->
                             FilterChip(
                                 selected = uiState.searchCategoryFilter == cat,
@@ -295,51 +340,45 @@ fun FileBrowserScreen(
                 }
             }
 
-            // Quick Storage Roots strip
+            // Quick Storage Roots strip (navigates the currently focused pane!)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 uiState.quickRoots.forEach { root ->
-                    val isCurrent = uiState.currentDirPath == root.path ||
-                        uiState.currentDirPath.startsWith("${root.path}/")
+                    val isCurrent = focusedTab.currentDirPath == root.path ||
+                        focusedTab.currentDirPath.startsWith("${root.path}/")
                     FilterChip(
                         selected = isCurrent,
-                        onClick = { onNavigateTo(root.path) },
+                        onClick = { onNavigateToForTab(root.path, focusedTab.id) },
                         label = { Text(root.label) },
                         modifier = Modifier.testTag("quick_root_${root.id}")
                     )
                 }
             }
 
-            // Breadcrumb navigation bar
-            BreadcrumbPathBar(
-                currentPath = uiState.currentDirPath,
-                onNavigateToPath = onNavigateTo
-            )
-
-            // Non-blocking All Files Access banner if browsing without permission
-            if (!uiState.hasAllFilesAccess) {
+            // Non-blocking All Files Access banner if browsing without permission (hidden in split pane to keep vertical room)
+            if (!uiState.hasAllFilesAccess && !uiState.isSplitPane) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier.padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             Icons.Filled.Shield,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -349,7 +388,7 @@ fun FileBrowserScreen(
                                 color = MaterialTheme.colorScheme.onSecondaryContainer
                             )
                             Text(
-                                text = "Workspace works immediately. Grant access to browse /storage/emulated/0.",
+                                text = "Workspace works immediately. Allow access to browse /storage/emulated/0.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
                             )
@@ -366,108 +405,126 @@ fun FileBrowserScreen(
                 }
             }
 
-            // Active operation progress bar
-            ActiveOperationBanner(
-                progress = uiState.operationProgress,
-                onCancel = onCancelOperation
+            // Concurrent Background Tasks Tray
+            ConcurrentTasksTray(
+                tasks = uiState.activeTasks,
+                onCancelTask = onCancelTask
             )
 
-            // File listing
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                when {
-                    uiState.isLoadingFiles || uiState.isSearching -> {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator()
-                        }
-                    }
+            // Single-Pane or Dual Split-Pane Browser Area
+            BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                val sideBySide = maxWidth >= 600.dp
+                val secondaryTab = uiState.secondaryTab
 
-                    displayedItems.isEmpty() -> {
-                        EmptyFolderPlaceholder(
-                            isSearch = uiState.isSearchActive,
-                            onNewFolder = onNewFolderClick,
-                            onNewFile = onNewFileClick,
-                            onImportFile = onImportFileClick
-                        )
-                    }
-
-                    uiState.preferences.viewMode == ViewMode.LIST -> {
-                        LazyColumn(
-                            contentPadding = PaddingValues(top = 4.dp, bottom = 104.dp),
-                            modifier = Modifier.fillMaxSize()
+                if (uiState.isSplitPane && secondaryTab != null) {
+                    if (sideBySide) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (canNavigateUp && !uiState.isSearchActive) {
-                                item(key = "__parent_up__") {
-                                    ParentDirectoryRow(onClick = onNavigateUp)
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(start = 74.dp, end = 16.dp),
-                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                                    )
-                                }
-                            }
-                            items(displayedItems, key = { it.path }) { item ->
-                                val selected = item.path in uiState.selectedPaths
-                                FileListRow(
-                                    item = item,
-                                    selected = selected,
-                                    onClick = {
-                                        if (uiState.isSelectionMode) onToggleItemSelection(item.path)
-                                        else onItemClick(item)
-                                    },
-                                    onIconClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onToggleItemSelection(item.path)
-                                    },
-                                    onLongClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onToggleItemSelection(item.path)
-                                    },
-                                    onMoreClick = { onItemMoreClick(item) }
-                                )
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(start = 74.dp, end = 16.dp),
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                                )
-                            }
-                            item(key = "__dir_summary_footer__") {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 18.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "$folderCount folder${if (folderCount == 1) "" else "s"} · $fileCount file${if (fileCount == 1) "" else "s"} · ${FileSystemEngine.formatBytes(totalFileBytes)}",
-                                        style = MonoSmallStyle,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
-                                    )
-                                }
-                            }
+                            BrowserPaneSurface(
+                                paneIndex = 0,
+                                tab = uiState.primaryTab,
+                                isFocused = uiState.focusedPane == 0,
+                                isSplitMode = true,
+                                viewMode = uiState.preferences.viewMode,
+                                rowDensity = uiState.preferences.rowDensity,
+                                onFocus = { onFocusPane(0) },
+                                onNavigateUp = { onFocusPane(0); onNavigateUpForTab(uiState.primaryTab.id) },
+                                onNavigateTo = { path -> onFocusPane(0); onNavigateToForTab(path, uiState.primaryTab.id) },
+                                onToggleItemSelection = { p -> onFocusPane(0); onToggleItemSelection(p, uiState.primaryTab.id) },
+                                onItemClick = { item -> onFocusPane(0); onItemClick(item, uiState.primaryTab.id) },
+                                onItemMoreClick = { item -> onFocusPane(0); onItemMoreClick(item) },
+                                onNewFolderClick = { onFocusPane(0); onNewFolderClick() },
+                                onNewFileClick = { onFocusPane(0); onNewFileClick() },
+                                onImportFileClick = { onFocusPane(0); onImportFileClick() },
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
+                            BrowserPaneSurface(
+                                paneIndex = 1,
+                                tab = secondaryTab,
+                                isFocused = uiState.focusedPane == 1,
+                                isSplitMode = true,
+                                viewMode = uiState.preferences.viewMode,
+                                rowDensity = uiState.preferences.rowDensity,
+                                onFocus = { onFocusPane(1) },
+                                onNavigateUp = { onFocusPane(1); onNavigateUpForTab(secondaryTab.id) },
+                                onNavigateTo = { path -> onFocusPane(1); onNavigateToForTab(path, secondaryTab.id) },
+                                onToggleItemSelection = { p -> onFocusPane(1); onToggleItemSelection(p, secondaryTab.id) },
+                                onItemClick = { item -> onFocusPane(1); onItemClick(item, secondaryTab.id) },
+                                onItemMoreClick = { item -> onFocusPane(1); onItemMoreClick(item) },
+                                onNewFolderClick = { onFocusPane(1); onNewFolderClick() },
+                                onNewFileClick = { onFocusPane(1); onNewFileClick() },
+                                onImportFileClick = { onFocusPane(1); onImportFileClick() },
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
                         }
-                    }
-
-                    else -> {
-                        LazyVerticalGrid(
-                            columns = GridCells.Adaptive(minSize = 118.dp),
-                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 104.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxSize()
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            items(displayedItems, key = { it.path }) { item ->
-                                val selected = item.path in uiState.selectedPaths
-                                FileGridTile(
-                                    item = item,
-                                    selected = selected,
-                                    onClick = {
-                                        if (uiState.isSelectionMode) onToggleItemSelection(item.path)
-                                        else onItemClick(item)
-                                    },
-                                    onLongClick = { onToggleItemSelection(item.path) },
-                                    onMoreClick = { onItemMoreClick(item) }
-                                )
-                            }
+                            BrowserPaneSurface(
+                                paneIndex = 0,
+                                tab = uiState.primaryTab,
+                                isFocused = uiState.focusedPane == 0,
+                                isSplitMode = true,
+                                viewMode = uiState.preferences.viewMode,
+                                rowDensity = uiState.preferences.rowDensity,
+                                onFocus = { onFocusPane(0) },
+                                onNavigateUp = { onFocusPane(0); onNavigateUpForTab(uiState.primaryTab.id) },
+                                onNavigateTo = { path -> onFocusPane(0); onNavigateToForTab(path, uiState.primaryTab.id) },
+                                onToggleItemSelection = { p -> onFocusPane(0); onToggleItemSelection(p, uiState.primaryTab.id) },
+                                onItemClick = { item -> onFocusPane(0); onItemClick(item, uiState.primaryTab.id) },
+                                onItemMoreClick = { item -> onFocusPane(0); onItemMoreClick(item) },
+                                onNewFolderClick = { onFocusPane(0); onNewFolderClick() },
+                                onNewFileClick = { onFocusPane(0); onNewFileClick() },
+                                onImportFileClick = { onFocusPane(0); onImportFileClick() },
+                                modifier = Modifier.weight(1f).fillMaxWidth()
+                            )
+                            BrowserPaneSurface(
+                                paneIndex = 1,
+                                tab = secondaryTab,
+                                isFocused = uiState.focusedPane == 1,
+                                isSplitMode = true,
+                                viewMode = uiState.preferences.viewMode,
+                                rowDensity = uiState.preferences.rowDensity,
+                                onFocus = { onFocusPane(1) },
+                                onNavigateUp = { onFocusPane(1); onNavigateUpForTab(secondaryTab.id) },
+                                onNavigateTo = { path -> onFocusPane(1); onNavigateToForTab(path, secondaryTab.id) },
+                                onToggleItemSelection = { p -> onFocusPane(1); onToggleItemSelection(p, secondaryTab.id) },
+                                onItemClick = { item -> onFocusPane(1); onItemClick(item, secondaryTab.id) },
+                                onItemMoreClick = { item -> onFocusPane(1); onItemMoreClick(item) },
+                                onNewFolderClick = { onFocusPane(1); onNewFolderClick() },
+                                onNewFileClick = { onFocusPane(1); onNewFileClick() },
+                                onImportFileClick = { onFocusPane(1); onImportFileClick() },
+                                modifier = Modifier.weight(1f).fillMaxWidth()
+                            )
                         }
                     }
+                } else {
+                    BrowserPaneSurface(
+                        paneIndex = 0,
+                        tab = uiState.primaryTab,
+                        isFocused = true,
+                        isSplitMode = false,
+                        viewMode = uiState.preferences.viewMode,
+                        rowDensity = uiState.preferences.rowDensity,
+                        onFocus = {},
+                        onNavigateUp = { onNavigateUpForTab(uiState.primaryTab.id) },
+                        onNavigateTo = { path -> onNavigateToForTab(path, uiState.primaryTab.id) },
+                        onToggleItemSelection = { p -> onToggleItemSelection(p, uiState.primaryTab.id) },
+                        onItemClick = { item -> onItemClick(item, uiState.primaryTab.id) },
+                        onItemMoreClick = onItemMoreClick,
+                        onNewFolderClick = onNewFolderClick,
+                        onNewFileClick = onNewFileClick,
+                        onImportFileClick = onImportFileClick,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
             }
         }
@@ -485,9 +542,13 @@ fun FileBrowserScreen(
             )
             SelectionActionDock(
                 selectedCount = uiState.selectedPaths.size,
+                hasArchivesSelected = hasArchivesSelected,
+                isSplitPane = uiState.isSplitPane,
                 onCopy = onCopySelected,
                 onCut = onCutSelected,
                 onCompress = onCompressSelected,
+                onBatchExtract = onBatchExtractSelected,
+                onSendToOtherPane = onSendToOtherPane,
                 onDelete = onDeleteSelected,
                 onShare = onShareSelected,
                 onSelectAll = onSelectAll
@@ -541,34 +602,245 @@ fun FileBrowserScreen(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ParentDirectoryRow(onClick: () -> Unit) {
+private fun BrowserPaneSurface(
+    paneIndex: Int,
+    tab: BrowserTab,
+    isFocused: Boolean,
+    isSplitMode: Boolean,
+    viewMode: ViewMode,
+    rowDensity: RowDensity,
+    onFocus: () -> Unit,
+    onNavigateUp: () -> Unit,
+    onNavigateTo: (String) -> Unit,
+    onToggleItemSelection: (String) -> Unit,
+    onItemClick: (FileItem) -> Unit,
+    onItemMoreClick: (FileItem) -> Unit,
+    onNewFolderClick: () -> Unit,
+    onNewFileClick: () -> Unit,
+    onImportFileClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptics = LocalHapticFeedback.current
+    val displayedItems = if (tab.isSearchActive) tab.searchResults else tab.files
+    val dirSummaryText = remember(displayedItems) {
+        var folders = 0
+        var files = 0
+        var totalBytes = 0L
+        for (i in displayedItems.indices) {
+            val it = displayedItems[i]
+            if (it.isDirectory) folders++ else {
+                files++
+                totalBytes += it.sizeBytes
+            }
+        }
+        "$folders folder${if (folders == 1) "" else "s"} · $files file${if (files == 1) "" else "s"} · ${FileSystemEngine.formatBytes(totalBytes)}"
+    }
+    val compact = rowDensity == RowDensity.COMPACT || isSplitMode
+    val canNavigateUp = tab.canNavigateUp
+    val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+    val dividerStartPadding = if (compact) 60.dp else 74.dp
+
+    val containerModifier = if (isSplitMode) {
+        modifier
+            .clip(SplitPaneShape)
+            .clickable(onClick = onFocus)
+    } else {
+        modifier
+    }
+
     Surface(
+        shape = if (isSplitMode) SplitPaneShape else RoundedCornerShape(0.dp),
         color = MaterialTheme.colorScheme.surface,
+        border = if (isSplitMode) {
+            BorderStroke(
+                width = if (isFocused) 1.5.dp else 1.dp,
+                color = if (isFocused) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+            )
+        } else null,
+        modifier = containerModifier
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (isSplitMode) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            if (isFocused) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                            else MaterialTheme.colorScheme.surfaceContainerLow
+                        )
+                        .clickable(onClick = onFocus)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "PANE ${paneIndex + 1} · ${tab.title}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (isFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (isFocused) "ACTIVE" else "Tap to focus",
+                        style = MonoSmallStyle,
+                        color = if (isFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                    )
+                }
+            }
+
+            BreadcrumbPathBar(
+                currentPath = tab.currentDirPath,
+                onNavigateToPath = onNavigateTo
+            )
+
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    displayedItems.isEmpty() && (tab.isLoadingFiles || tab.isSearching) -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    }
+
+                    displayedItems.isEmpty() -> {
+                        EmptyFolderPlaceholder(
+                            isSearch = tab.isSearchActive,
+                            compact = isSplitMode,
+                            onNewFolder = onNewFolderClick,
+                            onNewFile = onNewFileClick,
+                            onImportFile = onImportFileClick
+                        )
+                    }
+
+                    viewMode == ViewMode.LIST || isSplitMode -> {
+                        val listState = rememberLazyListState()
+                        LaunchedEffect(tab.currentDirPath) {
+                            listState.scrollToItem(0)
+                        }
+                        LazyColumn(
+                            state = listState,
+                            contentPadding = PaddingValues(top = 2.dp, bottom = if (isSplitMode) 76.dp else 104.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            if (canNavigateUp && !tab.isSearchActive) {
+                                item(key = "__parent_up_${tab.id}__", contentType = "parent_row") {
+                                    ParentDirectoryRow(compact = compact, onClick = onNavigateUp)
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = dividerStartPadding, end = 16.dp)
+                                            .height(0.5.dp)
+                                            .background(dividerColor)
+                                    )
+                                }
+                            }
+                            items(
+                                items = displayedItems,
+                                key = { it.path },
+                                contentType = { "file_row" }
+                            ) { item ->
+                                val selected = item.path in tab.selectedPaths
+                                FileListRow(
+                                    item = item,
+                                    selected = selected,
+                                    compact = compact,
+                                    onClick = {
+                                        if (tab.isSelectionMode) onToggleItemSelection(item.path)
+                                        else onItemClick(item)
+                                    },
+                                    onIconClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onToggleItemSelection(item.path)
+                                    },
+                                    onLongClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onToggleItemSelection(item.path)
+                                    },
+                                    onMoreClick = { onItemMoreClick(item) }
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = dividerStartPadding, end = 16.dp)
+                                        .height(0.5.dp)
+                                        .background(dividerColor)
+                                )
+                            }
+                            item(key = "__dir_summary_${tab.id}__", contentType = "summary_row") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 14.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = dirSummaryText,
+                                        style = MonoSmallStyle,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 118.dp),
+                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 104.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(
+                                items = displayedItems,
+                                key = { it.path },
+                                contentType = { "file_grid" }
+                            ) { item ->
+                                val selected = item.path in tab.selectedPaths
+                                FileGridTile(
+                                    item = item,
+                                    selected = selected,
+                                    onClick = {
+                                        if (tab.isSelectionMode) onToggleItemSelection(item.path)
+                                        else onItemClick(item)
+                                    },
+                                    onLongClick = { onToggleItemSelection(item.path) },
+                                    onMoreClick = { onItemMoreClick(item) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ParentDirectoryRow(compact: Boolean, onClick: () -> Unit) {
+    Row(
         modifier = Modifier
             .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
             .combinedClickable(onClick = onClick)
-            .testTag("parent_directory_row")
+            .padding(horizontal = if (compact) 12.dp else 16.dp, vertical = if (compact) 6.dp else 10.dp)
+            .testTag("parent_directory_row"),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            FileTypeBadge(category = FileCategory.FOLDER, size = 44.dp)
-            Spacer(Modifier.width(14.dp))
-            Column {
-                Text(
-                    text = "..",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "Parent directory",
-                    style = MonoSmallStyle,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+        FileTypeBadge(category = FileCategory.FOLDER, size = if (compact) 36.dp else 44.dp)
+        Spacer(Modifier.width(12.dp))
+        Column {
+            Text(
+                text = "..",
+                style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = "Parent directory",
+                style = MonoSmallStyle,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -578,6 +850,7 @@ private fun ParentDirectoryRow(onClick: () -> Unit) {
 private fun FileListRow(
     item: FileItem,
     selected: Boolean,
+    compact: Boolean,
     onClick: () -> Unit,
     onIconClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -589,72 +862,65 @@ private fun FileListRow(
         MaterialTheme.colorScheme.surface
     }
 
-    Surface(
-        color = bgColor,
+    Row(
         modifier = Modifier
             .fillMaxWidth()
+            .background(bgColor)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .testTag("file_row_${item.name}")
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Iconic ZArchiver gesture: tap the left icon badge to toggle selection immediately
-            FileTypeBadge(
-                category = item.category,
-                selected = selected,
-                size = 44.dp,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(13.dp))
-                    .combinedClickable(onClick = onIconClick, onLongClick = onLongClick)
+            .padding(
+                start = if (compact) 12.dp else 16.dp,
+                end = 4.dp,
+                top = if (compact) 6.dp else 10.dp,
+                bottom = if (compact) 6.dp else 10.dp
             )
-            Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = item.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    item.archiveFormat?.let { fmt ->
-                        Spacer(Modifier.width(8.dp))
-                        ArchiveFormatPill(fmt)
-                    }
-                }
-                Spacer(Modifier.height(3.dp))
-                val sizeOrCount = if (item.isDirectory) {
-                    if (item.childCount >= 0) "${item.childCount} item${if (item.childCount == 1) "" else "s"}"
-                    else "Folder"
-                } else {
-                    FileSystemEngine.formatBytes(item.sizeBytes)
-                }
+            .testTag("file_row_${item.name}"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        FileTypeBadge(
+            category = item.category,
+            selected = selected,
+            size = if (compact) 36.dp else 44.dp,
+            modifier = Modifier
+                .clip(RowBadgeShape)
+                .combinedClickable(onClick = onIconClick, onLongClick = onLongClick)
+        )
+        Spacer(Modifier.width(if (compact) 10.dp else 14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "$sizeOrCount · ${FileSystemEngine.formatTimestamp(item.lastModified)} · ${item.permissions}",
-                    style = MonoSmallStyle,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = item.name,
+                    style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
+                item.archiveFormat?.let { fmt ->
+                    Spacer(Modifier.width(6.dp))
+                    ArchiveFormatPill(fmt)
+                }
             }
-            IconButton(
-                onClick = onMoreClick,
-                modifier = Modifier.testTag("file_more_${item.name}")
-            ) {
-                Icon(
-                    Icons.Filled.MoreVert,
-                    contentDescription = "Actions for ${item.name}",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = if (compact) item.formattedCompactMeta else item.formattedMeta,
+                style = MonoSmallStyle,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        IconButton(
+            onClick = onMoreClick,
+            modifier = Modifier.testTag("file_more_${item.name}")
+        ) {
+            Icon(
+                Icons.Filled.MoreVert,
+                contentDescription = "Actions for ${item.name}",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -669,7 +935,7 @@ private fun FileGridTile(
     onMoreClick: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = GridTileShape,
         color = if (selected) {
             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
         } else {
@@ -681,7 +947,7 @@ private fun FileGridTile(
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(GridTileShape)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .testTag("file_grid_${item.name}")
     ) {
@@ -718,9 +984,7 @@ private fun FileGridTile(
             ) {
                 item.archiveFormat?.let { ArchiveFormatPill(it) }
                 Text(
-                    text = if (item.isDirectory) {
-                        if (item.childCount >= 0) "${item.childCount} items" else "Folder"
-                    } else FileSystemEngine.formatBytes(item.sizeBytes),
+                    text = item.formattedSize,
                     style = MonoSmallStyle,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
@@ -733,6 +997,7 @@ private fun FileGridTile(
 @Composable
 private fun EmptyFolderPlaceholder(
     isSearch: Boolean,
+    compact: Boolean,
     onNewFolder: () -> Unit,
     onNewFile: () -> Unit,
     onImportFile: () -> Unit
@@ -740,39 +1005,41 @@ private fun EmptyFolderPlaceholder(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(32.dp),
+            .padding(if (compact) 16.dp else 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier.size(72.dp)
+            modifier = Modifier.size(if (compact) 48.dp else 68.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = if (isSearch) Icons.Filled.Search else Icons.Filled.FolderOpen,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier.size(if (compact) 24.dp else 32.dp)
                 )
             }
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(12.dp))
         Text(
             text = if (isSearch) "No matching files" else "This folder is empty",
-            style = MaterialTheme.typography.titleLarge,
+            style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.SemiBold
         )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = if (isSearch) "Try another keyword or clear the file type filter."
-            else "Create a folder or file, or import documents to test ZIP / TAR / TAR.GZ archiving.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        if (!isSearch) {
-            Spacer(Modifier.height(20.dp))
+        if (!compact) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = if (isSearch) "Try another keyword or clear the file type filter."
+                else "Create a folder or file, or import documents to pack ZIP, 7Z, or TAR.ZST archives.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (!isSearch && !compact) {
+            Spacer(Modifier.height(18.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
                     onClick = onNewFolder,

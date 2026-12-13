@@ -7,6 +7,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -19,11 +20,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AudioFile
@@ -36,11 +39,14 @@ import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Splitscreen
+import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -53,6 +59,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,9 +71,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.model.ArchiveFormat
+import com.example.model.BackgroundTask
+import com.example.model.BrowserTab
 import com.example.model.ClipboardState
 import com.example.model.FileCategory
-import com.example.model.OperationProgress
 import com.example.ui.theme.CategoryApkColor
 import com.example.ui.theme.CategoryArchiveColor
 import com.example.ui.theme.CategoryAudioColor
@@ -103,6 +111,10 @@ fun categoryIcon(category: FileCategory): ImageVector = when (category) {
     FileCategory.OTHER -> Icons.AutoMirrored.Filled.InsertDriveFile
 }
 
+private val FileBadgeShape = RoundedCornerShape(12.dp)
+private val FormatPillShape = RoundedCornerShape(6.dp)
+private val BreadcrumbChipShape = RoundedCornerShape(8.dp)
+
 @Composable
 fun FileTypeBadge(
     category: FileCategory,
@@ -117,7 +129,7 @@ fun FileTypeBadge(
     Box(
         modifier = modifier
             .size(size)
-            .clip(RoundedCornerShape(13.dp))
+            .clip(FileBadgeShape)
             .background(bgColor),
         contentAlignment = Alignment.Center
     ) {
@@ -132,18 +144,172 @@ fun FileTypeBadge(
 
 @Composable
 fun ArchiveFormatPill(format: ArchiveFormat, modifier: Modifier = Modifier) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(6.dp),
-        color = CategoryArchiveColor.copy(alpha = 0.15f),
-        border = BorderStroke(0.75.dp, CategoryArchiveColor.copy(alpha = 0.35f))
+    Box(
+        modifier = modifier
+            .background(CategoryArchiveColor.copy(alpha = 0.15f), FormatPillShape)
+            .border(0.75.dp, CategoryArchiveColor.copy(alpha = 0.35f), FormatPillShape)
+            .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {
         Text(
             text = format.label,
             style = MaterialTheme.typography.labelSmall,
-            color = CategoryArchiveColor,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            color = CategoryArchiveColor
         )
+    }
+}
+
+@Composable
+fun BrowserTabStrip(
+    tabs: List<BrowserTab>,
+    primaryTabId: String,
+    secondaryTabId: String?,
+    isSplitPane: Boolean,
+    focusedPane: Int,
+    onSelectTab: (String) -> Unit,
+    onAddTab: () -> Unit,
+    onCloseTab: (String) -> Unit,
+    onToggleSplitPane: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            tabs.forEachIndexed { idx, tab ->
+                val isPrimary = tab.id == primaryTabId
+                val isSecondary = isSplitPane && tab.id == secondaryTabId
+                val isFocused = (focusedPane == 0 && isPrimary) || (focusedPane == 1 && isSecondary)
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = when {
+                        isFocused -> MaterialTheme.colorScheme.primaryContainer
+                        isPrimary || isSecondary -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    border = BorderStroke(
+                        width = if (isFocused) 1.2.dp else 0.75.dp,
+                        color = if (isFocused) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onSelectTab(tab.id) }
+                        .testTag("browser_tab_$idx")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 10.dp, end = if (tabs.size > 1) 4.dp else 10.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (isSplitPane && (isPrimary || isSecondary)) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
+                            ) {
+                                Text(
+                                    text = if (isPrimary) "1" else "2",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isFocused) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondary,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(
+                            text = tab.title,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isFocused) MaterialTheme.colorScheme.onPrimaryContainer
+                            else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 110.dp)
+                        )
+                        if (tabs.size > 1) {
+                            Spacer(Modifier.width(2.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onCloseTab(tab.id) }
+                                    .testTag("close_tab_$idx"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Close tab ${tab.title}",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (tabs.size < 6) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onAddTab)
+                        .testTag("add_browser_tab_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = "New folder tab",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = if (isSplitPane) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(
+                width = 0.75.dp,
+                color = if (isSplitPane) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+            ),
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClick = onToggleSplitPane)
+                .testTag("toggle_split_pane_button")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Splitscreen,
+                    contentDescription = "Toggle split pane",
+                    tint = if (isSplitPane) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = if (isSplitPane) "Split" else "Dual",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isSplitPane) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
     }
 }
 
@@ -154,7 +320,7 @@ fun BreadcrumbPathBar(
     modifier: Modifier = Modifier
 ) {
     val scrollState = rememberScrollState()
-    val segments = buildPathSegments(currentPath)
+    val segments = remember(currentPath) { buildPathSegments(currentPath) }
 
     LaunchedEffect(currentPath) {
         scrollState.animateScrollTo(scrollState.maxValue)
@@ -164,21 +330,20 @@ fun BreadcrumbPathBar(
         modifier = modifier
             .fillMaxWidth()
             .horizontalScroll(scrollState)
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         segments.forEachIndexed { index, (label, fullPath) ->
             val isLast = index == segments.lastIndex
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = if (isLast) {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                } else {
-                    Color.Transparent
-                },
+            Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(BreadcrumbChipShape)
+                    .background(
+                        if (isLast) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                        else Color.Transparent
+                    )
                     .clickable(enabled = !isLast) { onNavigateToPath(fullPath) }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
                     .testTag("breadcrumb_$index")
             ) {
                 Text(
@@ -192,8 +357,7 @@ fun BreadcrumbPathBar(
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             if (!isLast) {
@@ -201,7 +365,7 @@ fun BreadcrumbPathBar(
                     imageVector = Icons.Filled.ChevronRight,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(15.dp)
                 )
             }
         }
@@ -215,7 +379,6 @@ private fun buildPathSegments(rawPath: String): List<Pair<String, String>> {
     val acc = StringBuilder()
     var skipIndex = 0
 
-    // Compress common Android storage prefix into readable root pill
     if (parts.size >= 3 && parts[0] == "storage" && parts[1] == "emulated" && parts[2] == "0") {
         acc.append("/storage/emulated/0")
         result += "Internal" to acc.toString()
@@ -314,9 +477,13 @@ fun ClipboardPastePill(
 @Composable
 fun SelectionActionDock(
     selectedCount: Int,
+    hasArchivesSelected: Boolean = false,
+    isSplitPane: Boolean = false,
     onCopy: () -> Unit,
     onCut: () -> Unit,
     onCompress: () -> Unit,
+    onBatchExtract: () -> Unit = {},
+    onSendToOtherPane: () -> Unit = {},
     onDelete: () -> Unit,
     onShare: () -> Unit,
     onSelectAll: () -> Unit,
@@ -341,19 +508,38 @@ fun SelectionActionDock(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (isSplitPane) {
+                    DockAction(
+                        Icons.Filled.DriveFileMove,
+                        "To Pane",
+                        "dock_send_other_pane",
+                        onSendToOtherPane,
+                        accent = MaterialTheme.colorScheme.secondary
+                    )
+                }
                 DockAction(Icons.Filled.ContentCopy, "Copy", "dock_copy", onCopy)
                 DockAction(Icons.Filled.ContentCut, "Cut", "dock_cut", onCut)
                 DockAction(
                     Icons.Filled.Archive,
-                    "Zip",
+                    "Pack",
                     "dock_compress",
                     onCompress,
                     accent = MaterialTheme.colorScheme.primary
                 )
+                if (hasArchivesSelected) {
+                    DockAction(
+                        Icons.Filled.Unarchive,
+                        "Extract",
+                        "dock_batch_extract",
+                        onBatchExtract,
+                        accent = MaterialTheme.colorScheme.primary
+                    )
+                }
                 DockAction(Icons.Filled.Share, "Share", "dock_share", onShare)
                 DockAction(Icons.Filled.SelectAll, "All", "dock_select_all", onSelectAll)
                 DockAction(
@@ -380,7 +566,7 @@ private fun DockAction(
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
             .testTag(tag),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -400,74 +586,81 @@ private fun DockAction(
 }
 
 @Composable
-fun ActiveOperationBanner(
-    progress: OperationProgress?,
-    onCancel: () -> Unit,
+fun ConcurrentTasksTray(
+    tasks: List<BackgroundTask>,
+    onCancelTask: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     AnimatedVisibility(
-        visible = progress != null,
+        visible = tasks.isNotEmpty(),
         enter = fadeIn() + slideInVertically { -it },
         exit = fadeOut() + slideOutVertically { -it },
         modifier = modifier
     ) {
-        if (progress != null) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
-                tonalElevation = 4.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = progress.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            tasks.forEach { task ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                    tonalElevation = 4.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = task.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = task.currentItem,
+                                    style = MonoSmallStyle,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (!task.isIndeterminate && task.totalCount > 0) {
+                                Text(
+                                    text = "${(task.progressFraction * 100).toInt()}%",
+                                    style = MonoSmallStyle.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            TextButton(
+                                onClick = { onCancelTask(task.id) },
+                                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                modifier = Modifier.testTag("cancel_task_${task.id}")
+                            ) {
+                                Text("Cancel")
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        if (task.isIndeterminate) {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(3.dp))
                             )
-                            Text(
-                                text = progress.currentItem,
-                                style = MonoSmallStyle,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        } else {
+                            LinearProgressIndicator(
+                                progress = { task.progressFraction },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(3.dp))
                             )
                         }
-                        if (!progress.isIndeterminate && progress.totalCount > 0) {
-                            Text(
-                                text = "${(progress.progressFraction * 100).toInt()}%",
-                                style = MonoSmallStyle.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        TextButton(
-                            onClick = onCancel,
-                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                            modifier = Modifier.testTag("cancel_operation_button")
-                        ) {
-                            Text("Cancel")
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    if (progress.isIndeterminate) {
-                        LinearProgressIndicator(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                        )
-                    } else {
-                        LinearProgressIndicator(
-                            progress = { progress.progressFraction },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                        )
                     }
                 }
             }

@@ -22,12 +22,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.DataObject
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Folder
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
@@ -90,11 +93,15 @@ import java.io.File
 @Composable
 fun ArchiveActionsSheet(
     item: FileItem,
+    isSplitPane: Boolean = false,
     onDismiss: () -> Unit,
     onViewArchive: () -> Unit,
     onExtractHere: () -> Unit,
     onExtractSubfolder: () -> Unit,
+    onExtractOtherPane: () -> Unit = {},
     onExtractCustom: () -> Unit,
+    onConvertArchive: () -> Unit = {},
+    onInspectApk: () -> Unit = {},
     onTestIntegrity: () -> Unit,
     onProperties: () -> Unit,
     onShare: () -> Unit,
@@ -110,6 +117,7 @@ fun ArchiveActionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp)
         ) {
@@ -140,6 +148,16 @@ fun ArchiveActionsSheet(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Spacer(Modifier.height(8.dp))
 
+            if (item.isApk) {
+                SheetActionRow(
+                    icon = Icons.Filled.Android,
+                    title = "Inspect APK package",
+                    subtitle = "View package ID, SDK targets, permissions & SHA-256 signature",
+                    accent = MaterialTheme.colorScheme.secondary,
+                    tag = "sheet_inspect_apk",
+                    onClick = { onDismiss(); onInspectApk() }
+                )
+            }
             SheetActionRow(
                 icon = Icons.Filled.FolderZip,
                 title = "View archive",
@@ -155,7 +173,8 @@ fun ArchiveActionsSheet(
                 tag = "sheet_extract_here",
                 onClick = { onDismiss(); onExtractHere() }
             )
-            val subfolderName = item.name.removeSuffix(".tar.gz").removeSuffix(".tgz")
+            val subfolderName = item.name.removeSuffix(".tar.gz").removeSuffix(".tar.zst")
+                .removeSuffix(".tgz").removeSuffix(".tzst")
                 .substringBeforeLast('.').ifBlank { "extracted" }
             SheetActionRow(
                 icon = Icons.Filled.FolderOpen,
@@ -164,12 +183,29 @@ fun ArchiveActionsSheet(
                 tag = "sheet_extract_subfolder",
                 onClick = { onDismiss(); onExtractSubfolder() }
             )
+            if (isSplitPane) {
+                SheetActionRow(
+                    icon = Icons.Filled.DriveFileMove,
+                    title = "Extract to other pane",
+                    subtitle = "Unpack directly into the opposite split pane",
+                    accent = MaterialTheme.colorScheme.secondary,
+                    tag = "sheet_extract_other_pane",
+                    onClick = { onDismiss(); onExtractOtherPane() }
+                )
+            }
             SheetActionRow(
                 icon = Icons.Filled.Folder,
                 title = "Extract to…",
                 subtitle = "Pick any destination directory",
                 tag = "sheet_extract_custom",
                 onClick = { onDismiss(); onExtractCustom() }
+            )
+            SheetActionRow(
+                icon = Icons.Filled.SwapHoriz,
+                title = "Convert archive format…",
+                subtitle = "Re-pack into ZIP, 7Z, TAR.ZST, TAR.GZ, or TAR.XZ",
+                tag = "sheet_convert_archive",
+                onClick = { onDismiss(); onConvertArchive() }
             )
             SheetActionRow(
                 icon = Icons.Filled.VerifiedUser,
@@ -249,10 +285,15 @@ fun FileActionsSheet(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (item.isDirectory) {
-                            val prefix = if (item.childCount >= 0) "${item.childCount} items" else "Folder"
-                            "$prefix · ${item.permissions}"
-                        } else "${FileSystemEngine.formatBytes(item.sizeBytes)} · ${item.permissions}",
+                        text = buildString {
+                            append(item.formattedSize.ifEmpty {
+                                if (item.isDirectory) "Folder" else FileSystemEngine.formatBytes(item.sizeBytes)
+                            })
+                            if (item.permissions.isNotEmpty()) {
+                                append(" · ")
+                                append(item.permissions)
+                            }
+                        },
                         style = MonoSmallStyle,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -385,19 +426,28 @@ private fun MiniActionPill(
 @Composable
 fun CreateArchiveDialog(
     sourcePaths: List<String>,
+    dialogTitle: String = "Create Archive",
+    confirmLabel: String = "Compress",
+    defaultFormat: ArchiveFormat = ArchiveFormat.ZIP,
     onDismiss: () -> Unit,
     onCreate: (CreateArchiveConfig) -> Unit
 ) {
     val defaultName = remember(sourcePaths) {
         if (sourcePaths.size == 1) {
             val f = File(sourcePaths.first())
-            f.nameWithoutExtension.ifBlank { f.name }
+            f.name
+                .removeSuffix(".tar.gz")
+                .removeSuffix(".tar.zst")
+                .removeSuffix(".tar.bz2")
+                .removeSuffix(".tar.xz")
+                .substringBeforeLast('.')
+                .ifBlank { f.name }
         } else {
             "archive_${sourcePaths.size}_items"
         }
     }
     var archiveName by remember { mutableStateOf(defaultName) }
-    var format by remember { mutableStateOf(ArchiveFormat.ZIP) }
+    var format by remember { mutableStateOf(defaultFormat) }
     var compressionLevel by remember { mutableStateOf(CompressionLevel.NORMAL) }
     var encryptionMode by remember { mutableStateOf(EncryptionMode.NONE) }
     var password by remember { mutableStateOf("") }
@@ -406,20 +456,23 @@ fun CreateArchiveDialog(
     var deleteSource by remember { mutableStateOf(false) }
 
     val availableFormats = remember(sourcePaths) {
-        val singleFile = sourcePaths.size == 1 && File(sourcePaths.first()).isFile
+        val singleFile = sourcePaths.size == 1 && File(sourcePaths.first()).isFile && dialogTitle == "Create Archive"
         if (singleFile) listOf(
             ArchiveFormat.ZIP,
             ArchiveFormat.SEVEN_Z,
+            ArchiveFormat.TAR_ZST,
             ArchiveFormat.TAR_GZ,
             ArchiveFormat.TAR_BZ2,
             ArchiveFormat.TAR_XZ,
             ArchiveFormat.TAR,
+            ArchiveFormat.ZSTD,
             ArchiveFormat.GZIP,
             ArchiveFormat.BZIP2,
             ArchiveFormat.XZ
         ) else listOf(
             ArchiveFormat.ZIP,
             ArchiveFormat.SEVEN_Z,
+            ArchiveFormat.TAR_ZST,
             ArchiveFormat.TAR_GZ,
             ArchiveFormat.TAR_BZ2,
             ArchiveFormat.TAR_XZ,
@@ -434,7 +487,7 @@ fun CreateArchiveDialog(
                 Icon(Icons.Filled.Archive, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(10.dp))
                 Column {
-                    Text("Create Archive", style = MaterialTheme.typography.titleLarge)
+                    Text(dialogTitle, style = MaterialTheme.typography.titleLarge)
                     Text(
                         text = "${sourcePaths.size} item(s) selected",
                         style = MonoSmallStyle,
@@ -473,7 +526,7 @@ fun CreateArchiveDialog(
                     }
                 }
 
-                if (format == ArchiveFormat.ZIP || format == ArchiveFormat.SEVEN_Z) {
+                if (format == ArchiveFormat.ZIP || format == ArchiveFormat.SEVEN_Z || format == ArchiveFormat.TAR_ZST || format == ArchiveFormat.ZSTD) {
                     Text("Compression level", style = MaterialTheme.typography.labelLarge)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CompressionLevel.entries.forEach { lvl ->
@@ -573,7 +626,7 @@ fun CreateArchiveDialog(
                 },
                 modifier = Modifier.testTag("confirm_create_archive_button")
             ) {
-                Text("Compress")
+                Text(confirmLabel)
             }
         },
         dismissButton = {
@@ -729,26 +782,47 @@ fun SingleTextInputDialog(
 fun ConfirmDeleteDialog(
     itemCount: Int,
     firstItemName: String,
+    useTrashBin: Boolean = true,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Filled.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-        title = { Text("Delete ${if (itemCount == 1) "'$firstItemName'" else "$itemCount items"}?") },
+        icon = {
+            Icon(
+                Icons.Filled.DeleteOutline,
+                contentDescription = null,
+                tint = if (useTrashBin) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+            )
+        },
+        title = {
+            Text(
+                if (useTrashBin) {
+                    "Move ${if (itemCount == 1) "'$firstItemName'" else "$itemCount items"} to Recycle Bin?"
+                } else {
+                    "Permanently delete ${if (itemCount == 1) "'$firstItemName'" else "$itemCount items"}?"
+                }
+            )
+        },
         text = {
             Text(
-                text = "This permanently removes the selected files from device storage and cannot be undone.",
+                text = if (useTrashBin) {
+                    "Items will be safely stored in Ferrox Recycle Bin and can be restored anytime from the Storage tab."
+                } else {
+                    "This permanently removes the selected files from device storage and cannot be undone."
+                },
                 style = MaterialTheme.typography.bodyMedium
             )
         },
         confirmButton = {
             Button(
                 onClick = onConfirm,
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (useTrashBin) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                ),
                 modifier = Modifier.testTag("confirm_delete_button")
             ) {
-                Text("Delete")
+                Text(if (useTrashBin) "Move to Bin" else "Delete")
             }
         },
         dismissButton = {

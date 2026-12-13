@@ -72,11 +72,13 @@ object ArchiveEngine {
                 }
             }
             ArchiveFormat.SEVEN_Z -> SevenZipAndStreamCodec.listSevenZEntries(archiveFile, password)
+            ArchiveFormat.RAR -> RarZstdCodec.listRarEntries(archiveFile, password)
             ArchiveFormat.TAR -> TarArchiveCodec.listTarEntries(archiveFile, gzip = false)
             ArchiveFormat.TAR_GZ -> TarArchiveCodec.listTarEntries(archiveFile, gzip = true)
+            ArchiveFormat.TAR_ZST -> RarZstdCodec.listTarZstEntries(archiveFile)
             ArchiveFormat.TAR_BZ2, ArchiveFormat.TAR_XZ ->
                 SevenZipAndStreamCodec.listCompressedTarEntries(archiveFile, format)
-            ArchiveFormat.GZIP, ArchiveFormat.BZIP2, ArchiveFormat.XZ -> {
+            ArchiveFormat.GZIP, ArchiveFormat.ZSTD, ArchiveFormat.BZIP2, ArchiveFormat.XZ -> {
                 val suffix = ".${format.extension}"
                 val innerName = archiveFile.name.removeSuffix(suffix).removeSuffix(suffix.uppercase())
                     .ifBlank { "payload" }
@@ -151,10 +153,23 @@ object ArchiveEngine {
 
         when (config.format) {
             ArchiveFormat.ZIP, ArchiveFormat.JAR, ArchiveFormat.APK -> {
-                createZipArchive(sources, outputFile, config, onProgress)
+                val canUseRustZip = sources.size == 1 &&
+                    config.encryptionMode == EncryptionMode.NONE &&
+                    config.splitOption == SplitVolumeOption.NONE &&
+                    config.compressionLevel == CompressionLevel.NORMAL
+                val handledByRust = canUseRustZip &&
+                    RustEngineBridge.createZipNativeOrFalse(sources.first().absolutePath, outputFile.absolutePath)
+                if (handledByRust) {
+                    onProgress(sources.first().name, 1, 1)
+                } else {
+                    createZipArchive(sources, outputFile, config, onProgress)
+                }
             }
             ArchiveFormat.SEVEN_Z -> {
                 SevenZipAndStreamCodec.createSevenZ(sources, outputFile, config.compressionLevel, onProgress)
+            }
+            ArchiveFormat.RAR -> {
+                throw IOException("Creating proprietary RAR archives is not supported. Choose ZIP, 7Z, or TAR.ZST.")
             }
             ArchiveFormat.TAR -> {
                 TarArchiveCodec.createTar(sources, outputFile, gzip = false, onProgress = onProgress)
@@ -167,6 +182,9 @@ object ArchiveEngine {
                 } else {
                     onProgress(sources.first().name, 1, 1)
                 }
+            }
+            ArchiveFormat.TAR_ZST -> {
+                RarZstdCodec.createTarZst(sources, outputFile, config.compressionLevel, onProgress)
             }
             ArchiveFormat.TAR_BZ2, ArchiveFormat.TAR_XZ -> {
                 SevenZipAndStreamCodec.createCompressedTar(sources, outputFile, config.format, onProgress)
@@ -184,6 +202,20 @@ object ArchiveEngine {
                 }
                 onProgress(single.name, 1, 1)
                 TarArchiveCodec.compressGzipSingle(single, outputFile)
+            }
+            ArchiveFormat.ZSTD -> {
+                val single = sources.first()
+                if (single.isDirectory) {
+                    val tzstFile = FileSystemEngine.resolveUniqueFile(
+                        destinationDir,
+                        "${cleanBase.removeSuffix(".zst")}.tar.zst"
+                    )
+                    RarZstdCodec.createTarZst(sources, tzstFile, config.compressionLevel, onProgress)
+                    if (config.deleteSourceAfter) sources.forEach { it.deleteRecursively() }
+                    return@withContext tzstFile
+                }
+                onProgress(single.name, 1, 1)
+                RarZstdCodec.compressZstdSingle(single, outputFile, config.compressionLevel)
             }
             ArchiveFormat.BZIP2, ArchiveFormat.XZ -> {
                 val single = sources.first()
@@ -304,6 +336,9 @@ object ArchiveEngine {
             ArchiveFormat.SEVEN_Z -> {
                 SevenZipAndStreamCodec.extractSevenZ(archiveFile, destDir, password, selectedEntryPaths, onProgress)
             }
+            ArchiveFormat.RAR -> {
+                RarZstdCodec.extractRar(archiveFile, destDir, password, selectedEntryPaths, onProgress)
+            }
             ArchiveFormat.TAR -> {
                 TarArchiveCodec.extractTar(archiveFile, destDir, gzip = false, selectedEntryPaths, onProgress)
             }
@@ -317,12 +352,20 @@ object ArchiveEngine {
                 }
                 TarArchiveCodec.extractTar(archiveFile, destDir, gzip = true, selectedEntryPaths, onProgress)
             }
+            ArchiveFormat.TAR_ZST -> {
+                RarZstdCodec.extractTarZst(archiveFile, destDir, selectedEntryPaths, onProgress)
+            }
             ArchiveFormat.TAR_BZ2, ArchiveFormat.TAR_XZ -> {
                 SevenZipAndStreamCodec.extractCompressedTar(archiveFile, destDir, format, selectedEntryPaths, onProgress)
             }
             ArchiveFormat.GZIP -> {
                 onProgress(archiveFile.name, 1, 1)
                 TarArchiveCodec.decompressGzipSingle(archiveFile, destDir)
+                1
+            }
+            ArchiveFormat.ZSTD -> {
+                onProgress(archiveFile.name, 1, 1)
+                RarZstdCodec.decompressZstdSingle(archiveFile, destDir)
                 1
             }
             ArchiveFormat.BZIP2, ArchiveFormat.XZ -> {
@@ -423,8 +466,10 @@ object ArchiveEngine {
                 }
             }
             ArchiveFormat.SEVEN_Z -> SevenZipAndStreamCodec.readSevenZEntryBytes(archiveFile, entryPath, password, maxBytes)
+            ArchiveFormat.RAR -> RarZstdCodec.readRarEntryBytes(archiveFile, entryPath, password, maxBytes)
             ArchiveFormat.TAR -> TarArchiveCodec.readTarEntryBytes(archiveFile, entryPath, gzip = false, maxBytes = maxBytes)
             ArchiveFormat.TAR_GZ -> TarArchiveCodec.readTarEntryBytes(archiveFile, entryPath, gzip = true, maxBytes = maxBytes)
+            ArchiveFormat.TAR_ZST -> RarZstdCodec.readTarZstEntryBytes(archiveFile, entryPath, maxBytes)
             ArchiveFormat.TAR_BZ2, ArchiveFormat.TAR_XZ ->
                 SevenZipAndStreamCodec.readCompressedTarEntryBytes(archiveFile, entryPath, format, maxBytes)
             ArchiveFormat.GZIP -> {
@@ -441,6 +486,7 @@ object ArchiveEngine {
                     out.toByteArray()
                 }
             }
+            ArchiveFormat.ZSTD -> RarZstdCodec.readZstdSinglePreview(archiveFile, maxBytes)
             ArchiveFormat.BZIP2, ArchiveFormat.XZ ->
                 SevenZipAndStreamCodec.readSingleStreamPreview(archiveFile, format, maxBytes)
         }
@@ -575,13 +621,56 @@ object ArchiveEngine {
                 }
             }
             ArchiveFormat.SEVEN_Z -> SevenZipAndStreamCodec.testSevenZ(archiveFile, password)
+            ArchiveFormat.RAR -> RarZstdCodec.testRar(archiveFile, password)
             ArchiveFormat.TAR -> TarArchiveCodec.testTar(archiveFile, gzip = false)
             ArchiveFormat.TAR_GZ -> TarArchiveCodec.testTar(archiveFile, gzip = true)
+            ArchiveFormat.TAR_ZST -> RarZstdCodec.testTarZst(archiveFile)
             ArchiveFormat.TAR_BZ2, ArchiveFormat.TAR_XZ ->
                 SevenZipAndStreamCodec.testCompressedTar(archiveFile, format)
             ArchiveFormat.GZIP -> TarArchiveCodec.testGzipSingle(archiveFile)
+            ArchiveFormat.ZSTD -> RarZstdCodec.testZstdSingle(archiveFile)
             ArchiveFormat.BZIP2, ArchiveFormat.XZ ->
                 SevenZipAndStreamCodec.testSingleStream(archiveFile, format)
+        }
+    }
+
+    /**
+     * Converts an archive from one supported format (e.g. RAR, ZIP, 7Z, TAR.GZ) into another
+     * by unpacking into a temporary staging directory and re-packing cleanly.
+     */
+    suspend fun convertArchive(
+        sourceArchive: File,
+        destDir: File,
+        targetConfig: CreateArchiveConfig,
+        sourcePassword: String? = null,
+        onProgress: (currentItem: String, processed: Int, total: Int) -> Unit = { _, _, _ -> }
+    ): File = withContext(Dispatchers.IO) {
+        val tempRoot = File(destDir, ".ferrox_convert_${System.currentTimeMillis()}").apply { mkdirs() }
+        try {
+            onProgress("Unpacking ${sourceArchive.name}", 1, 2)
+            extractArchive(
+                archiveFile = sourceArchive,
+                destDir = tempRoot,
+                password = sourcePassword,
+                onProgress = { name, p, t -> onProgress("Unpacking $name", p, t * 2) }
+            )
+            val extractedChildren = tempRoot.listFiles()?.toList().orEmpty()
+            if (extractedChildren.isEmpty()) {
+                throw IOException("Source archive '${sourceArchive.name}' is empty.")
+            }
+            onProgress("Repacking as ${targetConfig.format.label}", 1, 2)
+            val repacked = createArchive(
+                sources = extractedChildren,
+                destinationDir = destDir,
+                config = targetConfig.copy(deleteSourceAfter = false),
+                onProgress = { name, p, t -> onProgress("Packing $name", t + p, t * 2) }
+            )
+            if (targetConfig.deleteSourceAfter && sourceArchive.canonicalPath != repacked.canonicalPath) {
+                sourceArchive.delete()
+            }
+            repacked
+        } finally {
+            tempRoot.deleteRecursively()
         }
     }
 }

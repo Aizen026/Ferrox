@@ -379,6 +379,10 @@ fun FileViewerOverlay(
                 }
             }
         }
+
+        is FileViewerState.PdfViewer -> PdfViewerScreen(viewer = viewer, onClose = onClose)
+        is FileViewerState.AudioViewer -> AudioViewerScreen(viewer = viewer, onClose = onClose)
+        is FileViewerState.VideoViewer -> VideoViewerScreen(viewer = viewer, onClose = onClose)
     }
 }
 
@@ -438,7 +442,9 @@ fun PropertiesAndChecksumSheet(
                     PropertyRow(
                         "Size",
                         if (state.item.isDirectory) {
-                            if (state.item.childCount >= 0) "${state.item.childCount} items" else "Calculating…"
+                            val countText = if (state.item.childCount >= 0) "${state.item.childCount} items" else "Counting…"
+                            val sizeText = state.computedFolderSize?.let { " · ${FileSystemEngine.formatBytes(it)}" } ?: ""
+                            "$countText$sizeText"
                         } else "${FileSystemEngine.formatBytes(state.item.sizeBytes)} (${state.item.sizeBytes} B)"
                     )
                     PropertyRow("Modified", FileSystemEngine.formatTimestamp(state.item.lastModified))
@@ -507,7 +513,7 @@ fun PropertiesAndChecksumSheet(
                             onCopyText("SHA-1", hashes.sha1)
                         }
                         HashValueCard(
-                            label = if (hashes.computedByRustJni) "SHA-256 (Rust JNI)" else "SHA-256",
+                            label = "SHA-256",
                             value = hashes.sha256
                         ) {
                             clipboard.setText(AnnotatedString(hashes.sha256))

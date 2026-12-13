@@ -12,12 +12,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.Button
@@ -35,11 +33,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.data.UserPreferences
-import com.example.engine.RustEngineBridge
+import com.example.model.AccentPalette
+import com.example.model.RowDensity
 import com.example.model.ThemeMode
 import com.example.model.ViewMode
 import com.example.ui.theme.MonoSmallStyle
@@ -50,9 +48,12 @@ fun SettingsScreen(
     preferences: UserPreferences,
     hasAllFilesAccess: Boolean,
     onSelectTheme: (ThemeMode) -> Unit,
+    onSelectAccentPalette: (AccentPalette) -> Unit,
+    onSelectRowDensity: (RowDensity) -> Unit,
     onSelectViewMode: (ViewMode) -> Unit,
     onToggleFoldersFirst: (Boolean) -> Unit,
     onToggleShowHidden: (Boolean) -> Unit,
+    onToggleUseTrashBin: (Boolean) -> Unit,
     onToggleConfirmDelete: (Boolean) -> Unit,
     onRequestAllFilesAccess: () -> Unit,
     modifier: Modifier = Modifier
@@ -68,85 +69,9 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            // Rust Core Engine Diagnostics Card
+            // Appearance & Density
             item {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    Icons.Filled.Memory,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text("Ferrox Core Engine", style = MaterialTheme.typography.titleMedium)
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.primary
-                            ) {
-                                Text(
-                                    text = RustEngineBridge.engineModeBadge,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-                        Text(
-                            text = RustEngineBridge.activeEngineName,
-                            style = MonoSmallStyle.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = if (RustEngineBridge.isRustNativeLoaded) {
-                                "Native Rust JNI shared library (libferrox_core.so) is active for hashing & archive operations."
-                            } else {
-                                "Running on the lightweight built-in engine with matching Rust JNI ABI. Push to GitHub to trigger the cloud workflow (.github/workflows/build-rust-apk.yml) and download a compiled Rust-native APK without a PC."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf("7Z (LZMA2)", "ZIP · AES-256", "Split ZIP", "TAR.GZ", "TAR.BZ2", "TAR.XZ", "Zip-Slip Guard", "SHA-256").forEach { cap ->
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = MaterialTheme.colorScheme.surface
-                                ) {
-                                    Text(
-                                        text = cap,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Appearance
-            item {
-                SettingsGroupCard(title = "Appearance") {
+                SettingsGroupCard(title = "Appearance & Density") {
                     Text("Theme", style = MaterialTheme.typography.labelLarge)
                     Spacer(Modifier.height(6.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -156,6 +81,32 @@ fun SettingsScreen(
                                 onClick = { onSelectTheme(mode) },
                                 label = { Text(mode.label) },
                                 modifier = Modifier.testTag("theme_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text("Accent palette", style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AccentPalette.entries.forEach { palette ->
+                            FilterChip(
+                                selected = preferences.accentPalette == palette,
+                                onClick = { onSelectAccentPalette(palette) },
+                                label = { Text(palette.label) },
+                                modifier = Modifier.testTag("palette_${palette.name.lowercase()}")
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text("Row density", style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RowDensity.entries.forEach { density ->
+                            FilterChip(
+                                selected = preferences.rowDensity == density,
+                                onClick = { onSelectRowDensity(density) },
+                                label = { Text(density.label) },
+                                modifier = Modifier.testTag("density_${density.name.lowercase()}")
                             )
                         }
                     }
@@ -179,6 +130,13 @@ fun SettingsScreen(
             item {
                 SettingsGroupCard(title = "File Manager Behavior") {
                     SettingsSwitchRow(
+                        title = "Use Recycle Bin",
+                        subtitle = "Move deleted items to Ferrox Recycle Bin for 1-tap restore",
+                        checked = preferences.useTrashBin,
+                        onCheckedChange = onToggleUseTrashBin
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    SettingsSwitchRow(
                         title = "Keep folders first",
                         subtitle = "Always pin directories above files when sorting",
                         checked = preferences.foldersFirst,
@@ -194,7 +152,7 @@ fun SettingsScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                     SettingsSwitchRow(
                         title = "Confirm before deleting",
-                        subtitle = "Show a confirmation dialog before permanent deletion",
+                        subtitle = "Show a confirmation prompt before removing files",
                         checked = preferences.confirmBeforeDelete,
                         onCheckedChange = onToggleConfirmDelete
                     )
@@ -240,16 +198,16 @@ fun SettingsScreen(
                 }
             }
 
-            // Privacy & About (Publish Readiness)
+            // Privacy & About
             item {
                 SettingsGroupCard(title = "Privacy & About") {
                     Text(
-                        text = "100% Offline & Private",
+                        text = "Private & Local-First",
                         style = MaterialTheme.typography.titleSmall
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Ferrox declares no internet permission, collects zero analytics or telemetry, and shows zero ads. All file and archive operations execute strictly on your device.",
+                        text = "Ferrox collects zero analytics or telemetry, shows zero ads, and never connects to cloud servers. Network access is used exclusively when you manually start Local Wi-Fi Transfer.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -257,13 +215,13 @@ fun SettingsScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        text = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · ${BuildConfig.APPLICATION_ID}",
+                        text = "Ferrox v${BuildConfig.VERSION_NAME}",
                         style = MonoSmallStyle,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Open-source engines: Zip4j (Apache 2.0), Apache Commons Compress (Apache 2.0), XZ for Java (Public Domain), Rust ferrox_core (MIT/Apache 2.0).",
+                        text = "Fast file manager & archive utility supporting ZIP, 7Z, RAR, TAR, GZ, BZ2, XZ, and ZSTD.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

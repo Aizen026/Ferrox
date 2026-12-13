@@ -22,10 +22,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -62,9 +64,14 @@ import java.io.File
 fun StorageAnalyzerScreen(
     summary: StorageSummary?,
     isAnalyzing: Boolean,
+    trashCount: Int,
+    lanServerRunning: Boolean,
     bookmarks: Set<String>,
     safTreeUris: Set<String>,
     onRefresh: () -> Unit,
+    onOpenTrash: () -> Unit,
+    onOpenCleaner: () -> Unit,
+    onOpenLanTransfer: () -> Unit,
     onNavigateToPath: (String) -> Unit,
     onOpenLargeFile: (FileItem) -> Unit,
     onMountSafFolder: () -> Unit,
@@ -105,6 +112,42 @@ fun StorageAnalyzerScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
+                // Quick Utility Tools Row: Recycle Bin, Cleaner, Wi-Fi Transfer
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        StorageToolCard(
+                            icon = Icons.Filled.DeleteOutline,
+                            title = "Recycle Bin",
+                            subtitle = "$trashCount item${if (trashCount == 1) "" else "s"}",
+                            highlighted = trashCount > 0,
+                            tag = "tool_trash_card",
+                            onClick = onOpenTrash,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StorageToolCard(
+                            icon = Icons.Filled.CleaningServices,
+                            title = "Cleaner",
+                            subtitle = "Duplicates",
+                            highlighted = false,
+                            tag = "tool_cleaner_card",
+                            onClick = onOpenCleaner,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StorageToolCard(
+                            icon = Icons.Filled.Wifi,
+                            title = "Wi-Fi Share",
+                            subtitle = if (lanServerRunning) "LIVE" else "LAN HTTP",
+                            highlighted = lanServerRunning,
+                            tag = "tool_lan_card",
+                            onClick = onOpenLanTransfer,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
                 // Hero Storage Ring Card
                 summary?.let { s ->
                     item {
@@ -420,6 +463,47 @@ private fun StorageOverviewRingCard(summary: StorageSummary) {
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun StorageToolCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    highlighted: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (highlighted) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+        else MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(
+            1.dp,
+            if (highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+        ),
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .testTag(tag)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = title,
+                tint = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, style = MonoSmallStyle, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         }
     }
 }

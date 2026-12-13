@@ -195,4 +195,91 @@ class ArchiveEngineTest {
         assertTrue(File(dir, "note_01.txt").exists())
         assertTrue(File(dir, "note_02.txt").exists())
     }
+
+    @Test
+    fun zstdAndTarZstRoundTrip() = runBlocking {
+        val srcDir = tempFolder.newFolder("zst_src")
+        val sample = File(srcDir, "payload.rs").apply { writeText("fn zstd_fast() -> &'static str { \"ferrox-zstd\" }") }
+        val outDir = tempFolder.newFolder("zst_out")
+
+        // Single .zst stream
+        val zstFile = ArchiveEngine.createArchive(
+            sources = listOf(sample),
+            destinationDir = outDir,
+            config = CreateArchiveConfig(
+                archiveName = "payload.rs",
+                format = ArchiveFormat.ZSTD,
+                compressionLevel = CompressionLevel.NORMAL
+            )
+        )
+        assertTrue(zstFile.name.endsWith(".zst"))
+        assertTrue(ArchiveEngine.testArchive(zstFile).passed)
+        val zstExtractDir = tempFolder.newFolder("zst_ext")
+        ArchiveEngine.extractArchive(zstFile, zstExtractDir)
+        assertEquals(sample.readText(), File(zstExtractDir, "payload.rs").readText())
+
+        // .tar.zst folder archive
+        val tzstFile = ArchiveEngine.createArchive(
+            sources = listOf(srcDir),
+            destinationDir = outDir,
+            config = CreateArchiveConfig(
+                archiveName = "bundle",
+                format = ArchiveFormat.TAR_ZST,
+                compressionLevel = CompressionLevel.FAST
+            )
+        )
+        assertTrue(tzstFile.name.endsWith(".tar.zst"))
+        assertTrue(ArchiveEngine.listEntries(tzstFile).any { it.name == "payload.rs" })
+        assertTrue(ArchiveEngine.testArchive(tzstFile).passed)
+        val tzstExtractDir = tempFolder.newFolder("tzst_ext")
+        ArchiveEngine.extractArchive(tzstFile, tzstExtractDir)
+        assertEquals(sample.readText(), File(tzstExtractDir, "zst_src/payload.rs").readText())
+    }
+
+    @Test
+    fun convertZipArchiveToSevenZipCleanly() = runBlocking {
+        val src = tempFolder.newFile("convert_me.txt").apply { writeText("ferrox-convert-test") }
+        val outDir = tempFolder.newFolder("convert_out")
+        val zipFile = ArchiveEngine.createArchive(
+            sources = listOf(src),
+            destinationDir = outDir,
+            config = CreateArchiveConfig("origin", ArchiveFormat.ZIP, CompressionLevel.NORMAL)
+        )
+
+        val converted = ArchiveEngine.convertArchive(
+            sourceArchive = zipFile,
+            destDir = outDir,
+            targetConfig = CreateArchiveConfig("converted", ArchiveFormat.SEVEN_Z, CompressionLevel.NORMAL)
+        )
+        assertTrue(converted.exists())
+        assertTrue(converted.name.endsWith(".7z"))
+        assertTrue(ArchiveEngine.testArchive(converted).passed)
+        val extDir = tempFolder.newFolder("convert_ext")
+        ArchiveEngine.extractArchive(converted, extDir)
+        assertEquals("ferrox-convert-test", File(extDir, "convert_me.txt").readText())
+    }
+
+    @Test
+    fun cleanerFindsExactDuplicatesAndEmptyFolders() = runBlocking {
+        val scanRoot = tempFolder.newFolder("clean_root")
+        File(scanRoot, "empty_sub").mkdirs()
+        File(scanRoot, "doc1.txt").writeText("identical-ferrox-bytes-123456")
+        File(scanRoot, "doc2.txt").writeText("identical-ferrox-bytes-123456")
+        File(scanRoot, "unique.txt").writeText("different-content")
+
+        val result = com.example.engine.CleanerEngine.scanForDuplicatesAndEmptyFolders(scanRoot, "Test")
+        assertEquals(1, result.duplicateGroups.size)
+        assertEquals(2, result.duplicateGroups.first().files.size)
+        assertEquals(1, result.emptyFolders.size)
+        assertEquals("empty_sub", result.emptyFolders.first().name)
+    }
+
+    @Test
+    fun lanServerQrMatrixGeneratesValidSquareBitGrid() {
+        val qr = com.example.engine.LanFileServer.generateQrMatrix("http://192.168.1.42:8080")
+        assertTrue(qr != null)
+        assertTrue(qr!!.size >= 21)
+        assertEquals(qr.size * qr.size, qr.bits.size)
+        assertTrue(qr.bits.any { it })
+    }
 }

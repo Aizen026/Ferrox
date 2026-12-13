@@ -1,8 +1,8 @@
 [package]
 name = "ferrox_core"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
-description = "Memory-safe Rust JNI archive and hashing core for Ferrox Android File Manager"
+description = "Multi-threaded memory-safe Rust JNI engine for Ferrox Android File Manager"
 
 [lib]
 name = "ferrox_core"
@@ -13,10 +13,12 @@ crc32fast = "1.4"
 flate2 = "1.0"
 jni = "0.21"
 md-5 = "0.10"
+rayon = "1.10"
 sha2 = "0.10"
 tar = "0.4"
 walkdir = "2.5"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
+zstd = "0.13"
 
 [profile.release]
 opt-level = "z"

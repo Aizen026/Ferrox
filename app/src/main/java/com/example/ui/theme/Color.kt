@@ -68,6 +68,32 @@ val OutlineVariantDark = Color(0xFF2E3440)
 val ErrorDark = Color(0xFFFFB4AB)
 val ErrorContainerDark = Color(0xFF93000A)
 
+// Emerald Forge accent palette
+val EmeraldPrimaryLight = Color(0xFF0F766E)
+val EmeraldContainerLight = Color(0xFFCCFBF1)
+val OnEmeraldContainerLight = Color(0xFF042F2E)
+val EmeraldPrimaryDark = Color(0xFF34D399)
+val OnEmeraldDark = Color(0xFF022C22)
+val EmeraldContainerDark = Color(0xFF064E3B)
+val OnEmeraldContainerDark = Color(0xFFA7F3D0)
+
+// Cobalt Steel accent palette
+val CobaltPrimaryLight = Color(0xFF1D4ED8)
+val CobaltContainerLight = Color(0xFFDBEAFE)
+val OnCobaltContainerLight = Color(0xFF172554)
+val CobaltPrimaryDark = Color(0xFF60A5FA)
+val OnCobaltDark = Color(0xFF0B1F44)
+val CobaltContainerDark = Color(0xFF1E3A8A)
+val OnCobaltContainerDark = Color(0xFFDBEAFE)
+
+// Pure OLED Black surfaces
+val OledBackgroundDark = Color(0xFF000000)
+val OledSurfaceContainerLowest = Color(0xFF000000)
+val OledSurfaceContainerLow = Color(0xFF090A0D)
+val OledSurfaceContainer = Color(0xFF111318)
+val OledSurfaceContainerHigh = Color(0xFF181B22)
+val OledSurfaceContainerHighest = Color(0xFF212630)
+
 // Semantic category badge colors
 val CategoryFolderColor = Color(0xFFD98A2B)
 val CategoryArchiveColor = Color(0xFFE05A2B)
