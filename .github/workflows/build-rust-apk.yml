@@ -19,10 +19,18 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Set up Gradle with caching
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Set up Rust with Android targets
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Cache Rust cargo builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "rust_core -> target"
 
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
@@ -48,10 +56,10 @@ jobs:
       - name: Run unit tests
         run: |
           chmod +x gradlew || true
-          ./gradlew :app:testDebugUnitTest
+          ./gradlew :app:testDebugUnitTest --no-daemon
 
       - name: Build installable Ferrox Rust-Native APK
-        run: ./gradlew :app:assembleDebug
+        run: ./gradlew :app:assembleDebug --no-daemon
 
       - name: Upload Ferrox Rust-Native APK
         uses: actions/upload-artifact@v4
