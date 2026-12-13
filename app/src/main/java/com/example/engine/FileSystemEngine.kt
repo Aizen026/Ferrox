@@ -209,6 +209,14 @@ object FileSystemEngine {
         val dateLabel = formatTimestamp(lastModified)
         val fullMeta = "$sizeLabel · $dateLabel"
 
+        val canThumb = !isDir && (
+            (category == FileCategory.IMAGE && ext != "svg") ||
+                category == FileCategory.VIDEO ||
+                category == FileCategory.AUDIO ||
+                category == FileCategory.APK ||
+                ext == "pdf"
+            )
+
         return FileItem(
             path = file.absolutePath,
             name = name,
@@ -223,7 +231,8 @@ object FileSystemEngine {
             archiveFormat = archiveFmt,
             formattedSize = sizeLabel,
             formattedMeta = fullMeta,
-            formattedCompactMeta = sizeLabel
+            formattedCompactMeta = sizeLabel,
+            supportsThumbnail = canThumb
         )
     }
 

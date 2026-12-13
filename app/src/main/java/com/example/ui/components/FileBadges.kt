@@ -43,11 +43,15 @@ import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Splitscreen
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.VideoFile
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -59,22 +63,36 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.engine.FileThumbnailEngine
 import com.example.model.ArchiveFormat
 import com.example.model.BackgroundTask
 import com.example.model.BrowserTab
 import com.example.model.ClipboardState
 import com.example.model.FileCategory
+import com.example.model.FileItem
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import com.example.ui.theme.CategoryApkColor
 import com.example.ui.theme.CategoryArchiveColor
 import com.example.ui.theme.CategoryAudioColor
@@ -135,25 +153,227 @@ fun FileTypeBadge(
     ) {
         Icon(
             imageVector = if (selected) Icons.Filled.Check else categoryIcon(category),
-            contentDescription = category.label,
+            contentDescription = null,
             tint = iconTint,
             modifier = Modifier.size(size * 0.52f)
         )
     }
 }
 
+private val VideoPlayPillBg = Color(0xAA000000)
+private val ThumbBorderColor = Color(0x28888888)
+private val SelectionScrimColor = Color(0x99000000)
+private val WhiteColorFilter = ColorFilter.tint(Color.White)
+
+@Immutable
+class PrebuiltFilePainters(
+    val categoryPainters: List<Painter>,
+    val categoryBgColors: List<Color>,
+    val categoryTintFilters: List<ColorFilter>,
+    val checkPainter: Painter,
+    val playPainter: Painter,
+    val morePainter: Painter,
+    val onPrimaryFilter: ColorFilter,
+    val moreTintFilter: ColorFilter
+)
+
+/**
+ * Builds all VectorPainters and ColorFilters ONCE per screen/pane instead of running
+ * rememberVectorPainter() subcompositions inside every LazyColumn/LazyVerticalGrid row.
+ */
+@Composable
+fun rememberPrebuiltFilePainters(
+    onPrimaryColor: Color,
+    moreIconTint: Color
+): PrebuiltFilePainters {
+    val folderPainter = rememberVectorPainter(Icons.Filled.Folder)
+    val archivePainter = rememberVectorPainter(Icons.Filled.FolderZip)
+    val imagePainter = rememberVectorPainter(Icons.Filled.Image)
+    val videoPainter = rememberVectorPainter(Icons.Filled.VideoFile)
+    val audioPainter = rememberVectorPainter(Icons.Filled.AudioFile)
+    val docPainter = rememberVectorPainter(Icons.Filled.Description)
+    val codePainter = rememberVectorPainter(Icons.Filled.Code)
+    val apkPainter = rememberVectorPainter(Icons.Filled.Android)
+    val otherPainter = rememberVectorPainter(Icons.AutoMirrored.Filled.InsertDriveFile)
+    val checkPainter = rememberVectorPainter(Icons.Filled.Check)
+    val playPainter = rememberVectorPainter(Icons.Filled.PlayArrow)
+    val morePainter = rememberVectorPainter(Icons.Filled.MoreVert)
+
+    return remember(onPrimaryColor, moreIconTint) {
+        val categories = FileCategory.entries
+        val painters = listOf(
+            folderPainter,
+            archivePainter,
+            imagePainter,
+            videoPainter,
+            audioPainter,
+            docPainter,
+            codePainter,
+            apkPainter,
+            otherPainter
+        )
+        val bgColors = categories.map { categoryAccentColor(it).copy(alpha = 0.14f) }
+        val tintFilters = categories.map { ColorFilter.tint(categoryAccentColor(it)) }
+        PrebuiltFilePainters(
+            categoryPainters = painters,
+            categoryBgColors = bgColors,
+            categoryTintFilters = tintFilters,
+            checkPainter = checkPainter,
+            playPainter = playPainter,
+            morePainter = morePainter,
+            onPrimaryFilter = ColorFilter.tint(onPrimaryColor),
+            moreTintFilter = ColorFilter.tint(moreIconTint)
+        )
+    }
+}
+
+/**
+ * Displays the real file thumbnail first whenever the file has one (images, videos, audio album art,
+ * APK app icons, PDF first page), falling back seamlessly to the crisp category icon badge.
+ *
+ * Uses prebuilt VectorPainters (zero per-row vector subcomposition), synchronous RAM cache lookup
+ * on frame 0, and defers off-thread decoding while actively flinging so super-fast scrolling
+ * stays locked at 60-120fps.
+ */
+@Composable
+fun FileThumbnailOrBadge(
+    item: FileItem,
+    selected: Boolean,
+    size: Dp,
+    targetPx: Int,
+    primaryColor: Color,
+    painters: PrebuiltFilePainters,
+    isScrollingProvider: () -> Boolean,
+    modifier: Modifier = Modifier
+) {
+    val catOrd = item.category.ordinal
+    if (!item.supportsThumbnail) {
+        val bgColor = if (selected) primaryColor else painters.categoryBgColors[catOrd]
+        val painter = if (selected) painters.checkPainter else painters.categoryPainters[catOrd]
+        val tint = if (selected) painters.onPrimaryFilter else painters.categoryTintFilters[catOrd]
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(FileBadgeShape)
+                .background(bgColor),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painter,
+                contentDescription = null,
+                colorFilter = tint,
+                modifier = Modifier.size(size * 0.52f)
+            )
+        }
+        return
+    }
+
+    val context = LocalContext.current
+    val key = FileThumbnailEngine.cacheKey(item, targetPx)
+    var bitmap by remember(key) { mutableStateOf(FileThumbnailEngine.getCached(key)) }
+
+    if (bitmap == null && !FileThumbnailEngine.isKnownMissing(key)) {
+        LaunchedEffect(key) {
+            if (isScrollingProvider()) {
+                snapshotFlow { isScrollingProvider() }.first { !it }
+                delay(30)
+            }
+            val loaded = FileThumbnailEngine.loadThumbnail(context, item, targetPx)
+            if (loaded != null) {
+                bitmap = loaded
+            }
+        }
+    }
+
+    val loadedBmp = bitmap
+    if (loadedBmp != null) {
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(FileBadgeShape)
+                .border(0.5.dp, ThumbBorderColor, FileBadgeShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                bitmap = loadedBmp,
+                contentDescription = null,
+                contentScale = if (item.category == FileCategory.APK) ContentScale.Fit else ContentScale.Crop,
+                modifier = Modifier.matchParentSize()
+            )
+            if (item.category == FileCategory.VIDEO && !selected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(3.dp)
+                        .size(16.dp)
+                        .background(VideoPlayPillBg, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painters.playPainter,
+                        contentDescription = null,
+                        colorFilter = WhiteColorFilter,
+                        modifier = Modifier.size(11.dp)
+                    )
+                }
+            }
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(SelectionScrimColor),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(size * 0.56f)
+                            .background(primaryColor, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painters.checkPainter,
+                            contentDescription = null,
+                            colorFilter = painters.onPrimaryFilter,
+                            modifier = Modifier.size(size * 0.36f)
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        val bgColor = if (selected) primaryColor else painters.categoryBgColors[catOrd]
+        val painter = if (selected) painters.checkPainter else painters.categoryPainters[catOrd]
+        val tint = if (selected) painters.onPrimaryFilter else painters.categoryTintFilters[catOrd]
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(FileBadgeShape)
+                .background(bgColor),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painter,
+                contentDescription = null,
+                colorFilter = tint,
+                modifier = Modifier.size(size * 0.52f)
+            )
+        }
+    }
+}
+
 @Composable
 fun ArchiveFormatPill(format: ArchiveFormat, modifier: Modifier = Modifier) {
+    val labelStyle = MaterialTheme.typography.labelSmall.copy(color = CategoryArchiveColor)
     Box(
         modifier = modifier
             .background(CategoryArchiveColor.copy(alpha = 0.15f), FormatPillShape)
             .border(0.75.dp, CategoryArchiveColor.copy(alpha = 0.35f), FormatPillShape)
             .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {
-        Text(
+        BasicText(
             text = format.label,
-            style = MaterialTheme.typography.labelSmall,
-            color = CategoryArchiveColor
+            style = labelStyle,
+            maxLines = 1
         )
     }
 }

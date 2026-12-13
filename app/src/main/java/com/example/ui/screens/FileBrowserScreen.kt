@@ -3,7 +3,9 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -25,16 +27,20 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
@@ -43,6 +49,7 @@ import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Wifi
@@ -64,21 +71,33 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.engine.FileSystemEngine
+import com.example.engine.FileThumbnailEngine
 import com.example.model.ArchiveFormat
 import com.example.model.BrowserTab
 import com.example.model.FileCategory
@@ -90,14 +109,53 @@ import com.example.ui.components.BreadcrumbPathBar
 import com.example.ui.components.BrowserTabStrip
 import com.example.ui.components.ClipboardPastePill
 import com.example.ui.components.ConcurrentTasksTray
+import com.example.ui.components.FileThumbnailOrBadge
 import com.example.ui.components.FileTypeBadge
+import com.example.ui.components.PrebuiltFilePainters
 import com.example.ui.components.SelectionActionDock
+import com.example.ui.components.rememberPrebuiltFilePainters
 import com.example.ui.theme.MonoSmallStyle
 import com.example.viewmodel.FerroxUiState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 
-private val RowBadgeShape = RoundedCornerShape(12.dp)
 private val GridTileShape = RoundedCornerShape(16.dp)
+private val GridThumbShape = RoundedCornerShape(10.dp)
 private val SplitPaneShape = RoundedCornerShape(14.dp)
+private val GridVideoPlayBg = Color(0xAA000000)
+private val GridSelectionScrim = Color(0x88000000)
+private val GridWhiteTint = ColorFilter.tint(Color.White)
+
+@Immutable
+private data class FileRowVisualTokens(
+    val rowHeight: Dp,
+    val badgeSize: Dp,
+    val startPadding: Dp,
+    val textStartPadding: Dp,
+    val dividerStartPx: Float,
+    val dividerEndPx: Float,
+    val surfaceColor: Color,
+    val selectedBgColor: Color,
+    val primaryColor: Color,
+    val dividerColor: Color,
+    val titleStyle: TextStyle,
+    val metaStyle: TextStyle,
+    val thumbTargetPx: Int,
+    val painters: PrebuiltFilePainters
+)
+
+@Immutable
+private data class FileGridVisualTokens(
+    val tileBg: Color,
+    val selectedTileBg: Color,
+    val borderColor: Color,
+    val selectedBorderColor: Color,
+    val primaryColor: Color,
+    val titleStyle: TextStyle,
+    val metaStyle: TextStyle,
+    val thumbTargetPx: Int,
+    val painters: PrebuiltFilePainters
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -637,8 +695,69 @@ private fun BrowserPaneSurface(
     }
     val compact = rowDensity == RowDensity.COMPACT || isSplitMode
     val canNavigateUp = tab.canNavigateUp
-    val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-    val dividerStartPadding = if (compact) 60.dp else 74.dp
+    val density = LocalDensity.current
+    val colorScheme = MaterialTheme.colorScheme
+    val typography = MaterialTheme.typography
+    val prebuiltPainters = rememberPrebuiltFilePainters(
+        onPrimaryColor = colorScheme.onPrimary,
+        moreIconTint = colorScheme.onSurfaceVariant
+    )
+
+    val rowTokens = remember(compact, colorScheme, typography, density, prebuiltPainters) {
+        val badgeSize = if (compact) 38.dp else 44.dp
+        val startPad = if (compact) 12.dp else 16.dp
+        val textStartPad = if (compact) 10.dp else 14.dp
+        val divStartDp = if (compact) 60.dp else 74.dp
+        val thumbPx = with(density) { badgeSize.roundToPx() }.coerceIn(72, 128)
+        FileRowVisualTokens(
+            rowHeight = if (compact) 54.dp else 66.dp,
+            badgeSize = badgeSize,
+            startPadding = startPad,
+            textStartPadding = textStartPad,
+            dividerStartPx = with(density) { divStartDp.toPx() },
+            dividerEndPx = with(density) { 16.dp.toPx() },
+            surfaceColor = colorScheme.surface,
+            selectedBgColor = colorScheme.primaryContainer.copy(alpha = 0.32f),
+            primaryColor = colorScheme.primary,
+            dividerColor = colorScheme.outlineVariant.copy(alpha = 0.4f),
+            titleStyle = (if (compact) typography.titleSmall else typography.titleMedium).copy(
+                color = colorScheme.onSurface
+            ),
+            metaStyle = MonoSmallStyle.copy(color = colorScheme.onSurfaceVariant),
+            thumbTargetPx = thumbPx,
+            painters = prebuiltPainters
+        )
+    }
+
+    val gridTokens = remember(colorScheme, typography, density, prebuiltPainters) {
+        FileGridVisualTokens(
+            tileBg = colorScheme.surfaceContainerLow,
+            selectedTileBg = colorScheme.primaryContainer.copy(alpha = 0.45f),
+            borderColor = colorScheme.outlineVariant.copy(alpha = 0.6f),
+            selectedBorderColor = colorScheme.primary,
+            primaryColor = colorScheme.primary,
+            titleStyle = typography.titleSmall.copy(color = colorScheme.onSurface),
+            metaStyle = MonoSmallStyle.copy(color = colorScheme.onSurfaceVariant),
+            thumbTargetPx = with(density) { 112.dp.roundToPx() }.coerceIn(128, 220),
+            painters = prebuiltPainters
+        )
+    }
+
+    val onRowClick = remember(tab.id, tab.isSelectionMode, onToggleItemSelection, onItemClick) {
+        { item: FileItem ->
+            if (tab.isSelectionMode) onToggleItemSelection(item.path)
+            else onItemClick(item)
+        }
+    }
+    val onRowToggleSelect = remember(tab.id, onToggleItemSelection, haptics) {
+        { item: FileItem ->
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            onToggleItemSelection(item.path)
+        }
+    }
+    val onRowMore = remember(tab.id, onItemMoreClick) {
+        { item: FileItem -> onItemMoreClick(item) }
+    }
 
     val containerModifier = if (isSplitMode) {
         modifier
@@ -714,6 +833,7 @@ private fun BrowserPaneSurface(
 
                     viewMode == ViewMode.LIST || isSplitMode -> {
                         val listState = rememberLazyListState()
+                        val isScrollingProvider = remember(listState) { { listState.isScrollInProgress } }
                         LaunchedEffect(tab.currentDirPath) {
                             listState.scrollToItem(0)
                         }
@@ -724,46 +844,33 @@ private fun BrowserPaneSurface(
                         ) {
                             if (canNavigateUp && !tab.isSearchActive) {
                                 item(key = "__parent_up_${tab.id}__", contentType = "parent_row") {
-                                    ParentDirectoryRow(compact = compact, onClick = onNavigateUp)
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(start = dividerStartPadding, end = 16.dp)
-                                            .height(0.5.dp)
-                                            .background(dividerColor)
+                                    ParentDirectoryRow(
+                                        tokens = rowTokens,
+                                        onClick = onNavigateUp
                                     )
                                 }
                             }
                             items(
                                 items = displayedItems,
                                 key = { it.path },
-                                contentType = { "file_row" }
+                                contentType = {
+                                    when {
+                                        it.supportsThumbnail -> "thumb_row"
+                                        it.archiveFormat != null -> "archive_row"
+                                        else -> "file_row"
+                                    }
+                                }
                             ) { item ->
-                                val selected = item.path in tab.selectedPaths
+                                val selected = tab.selectedPaths.isNotEmpty() && item.path in tab.selectedPaths
                                 FileListRow(
                                     item = item,
                                     selected = selected,
                                     compact = compact,
-                                    onClick = {
-                                        if (tab.isSelectionMode) onToggleItemSelection(item.path)
-                                        else onItemClick(item)
-                                    },
-                                    onIconClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onToggleItemSelection(item.path)
-                                    },
-                                    onLongClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onToggleItemSelection(item.path)
-                                    },
-                                    onMoreClick = { onItemMoreClick(item) }
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = dividerStartPadding, end = 16.dp)
-                                        .height(0.5.dp)
-                                        .background(dividerColor)
+                                    tokens = rowTokens,
+                                    isScrollingProvider = isScrollingProvider,
+                                    onClick = onRowClick,
+                                    onToggleSelect = onRowToggleSelect,
+                                    onMoreClick = onRowMore
                                 )
                             }
                             item(key = "__dir_summary_${tab.id}__", contentType = "summary_row") {
@@ -773,10 +880,9 @@ private fun BrowserPaneSurface(
                                         .padding(vertical = 14.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
+                                    BasicText(
                                         text = dirSummaryText,
-                                        style = MonoSmallStyle,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                                        style = rowTokens.metaStyle
                                     )
                                 }
                             }
@@ -784,7 +890,13 @@ private fun BrowserPaneSurface(
                     }
 
                     else -> {
+                        val gridState = rememberLazyGridState()
+                        val isGridScrollingProvider = remember(gridState) { { gridState.isScrollInProgress } }
+                        LaunchedEffect(tab.currentDirPath) {
+                            gridState.scrollToItem(0)
+                        }
                         LazyVerticalGrid(
+                            state = gridState,
                             columns = GridCells.Adaptive(minSize = 118.dp),
                             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 104.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -794,18 +906,17 @@ private fun BrowserPaneSurface(
                             items(
                                 items = displayedItems,
                                 key = { it.path },
-                                contentType = { "file_grid" }
+                                contentType = { if (it.supportsThumbnail) "thumb_grid" else "file_grid" }
                             ) { item ->
-                                val selected = item.path in tab.selectedPaths
+                                val selected = tab.selectedPaths.isNotEmpty() && item.path in tab.selectedPaths
                                 FileGridTile(
                                     item = item,
                                     selected = selected,
-                                    onClick = {
-                                        if (tab.isSelectionMode) onToggleItemSelection(item.path)
-                                        else onItemClick(item)
-                                    },
-                                    onLongClick = { onToggleItemSelection(item.path) },
-                                    onMoreClick = { onItemMoreClick(item) }
+                                    tokens = gridTokens,
+                                    isScrollingProvider = isGridScrollingProvider,
+                                    onClick = onRowClick,
+                                    onToggleSelect = onRowToggleSelect,
+                                    onMoreClick = onRowMore
                                 )
                             }
                         }
@@ -816,30 +927,41 @@ private fun BrowserPaneSurface(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ParentDirectoryRow(compact: Boolean, onClick: () -> Unit) {
+private fun ParentDirectoryRow(
+    tokens: FileRowVisualTokens,
+    onClick: () -> Unit
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
-            .combinedClickable(onClick = onClick)
-            .padding(horizontal = if (compact) 12.dp else 16.dp, vertical = if (compact) 6.dp else 10.dp)
+            .height(tokens.rowHeight)
+            .drawBehind {
+                drawRect(tokens.surfaceColor)
+                val y = size.height - 0.5f
+                drawLine(
+                    color = tokens.dividerColor,
+                    start = Offset(tokens.dividerStartPx, y),
+                    end = Offset(size.width - tokens.dividerEndPx, y),
+                    strokeWidth = 1f
+                )
+            }
+            .clickable(onClick = onClick)
+            .padding(horizontal = tokens.startPadding)
             .testTag("parent_directory_row"),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        FileTypeBadge(category = FileCategory.FOLDER, size = if (compact) 36.dp else 44.dp)
-        Spacer(Modifier.width(12.dp))
-        Column {
-            Text(
+        FileTypeBadge(category = FileCategory.FOLDER, size = tokens.badgeSize)
+        Column(modifier = Modifier.padding(start = tokens.textStartPadding)) {
+            BasicText(
                 text = "..",
-                style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
+                style = tokens.titleStyle,
+                maxLines = 1
             )
-            Text(
+            BasicText(
                 text = "Parent directory",
-                style = MonoSmallStyle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                style = tokens.metaStyle,
+                maxLines = 1
             )
         }
     }
@@ -851,75 +973,102 @@ private fun FileListRow(
     item: FileItem,
     selected: Boolean,
     compact: Boolean,
-    onClick: () -> Unit,
-    onIconClick: () -> Unit,
-    onLongClick: () -> Unit,
-    onMoreClick: () -> Unit
+    tokens: FileRowVisualTokens,
+    isScrollingProvider: () -> Boolean,
+    onClick: (FileItem) -> Unit,
+    onToggleSelect: (FileItem) -> Unit,
+    onMoreClick: (FileItem) -> Unit
 ) {
-    val bgColor = if (selected) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.32f)
-    } else {
-        MaterialTheme.colorScheme.surface
-    }
+    val bgColor = if (selected) tokens.selectedBgColor else tokens.surfaceColor
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(bgColor)
+            .height(tokens.rowHeight)
+            .drawBehind {
+                drawRect(bgColor)
+                val y = size.height - 0.5f
+                drawLine(
+                    color = tokens.dividerColor,
+                    start = Offset(tokens.dividerStartPx, y),
+                    end = Offset(size.width - tokens.dividerEndPx, y),
+                    strokeWidth = 1f
+                )
+            }
             .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick
+                onClick = { onClick(item) },
+                onLongClick = { onToggleSelect(item) }
             )
-            .padding(
-                start = if (compact) 12.dp else 16.dp,
-                end = 4.dp,
-                top = if (compact) 6.dp else 10.dp,
-                bottom = if (compact) 6.dp else 10.dp
-            )
+            .padding(start = tokens.startPadding, end = 4.dp)
             .testTag("file_row_${item.name}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        FileTypeBadge(
-            category = item.category,
+        FileThumbnailOrBadge(
+            item = item,
             selected = selected,
-            size = if (compact) 36.dp else 44.dp,
-            modifier = Modifier
-                .clip(RowBadgeShape)
-                .combinedClickable(onClick = onIconClick, onLongClick = onLongClick)
+            size = tokens.badgeSize,
+            targetPx = tokens.thumbTargetPx,
+            primaryColor = tokens.primaryColor,
+            painters = tokens.painters,
+            isScrollingProvider = isScrollingProvider,
+            modifier = Modifier.clickable(
+                interactionSource = null,
+                indication = null,
+                onClick = { onToggleSelect(item) }
+            )
         )
-        Spacer(Modifier.width(if (compact) 10.dp else 14.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = tokens.textStartPadding, end = 4.dp)
+        ) {
+            val archiveFmt = item.archiveFormat
+            if (archiveFmt == null) {
+                BasicText(
                     text = item.name,
-                    style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    style = tokens.titleStyle,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
+                    overflow = TextOverflow.Ellipsis
                 )
-                item.archiveFormat?.let { fmt ->
-                    Spacer(Modifier.width(6.dp))
-                    ArchiveFormatPill(fmt)
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    BasicText(
+                        text = item.name,
+                        style = tokens.titleStyle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    ArchiveFormatPill(
+                        format = archiveFmt,
+                        modifier = Modifier.padding(start = 6.dp)
+                    )
                 }
             }
-            Spacer(Modifier.height(2.dp))
-            Text(
+            BasicText(
                 text = if (compact) item.formattedCompactMeta else item.formattedMeta,
-                style = MonoSmallStyle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = tokens.metaStyle,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp)
             )
         }
-        IconButton(
-            onClick = onMoreClick,
-            modifier = Modifier.testTag("file_more_${item.name}")
+        Box(
+            modifier = Modifier
+                .size(width = 44.dp, height = 48.dp)
+                .clickable(
+                    interactionSource = null,
+                    indication = null,
+                    onClick = { onMoreClick(item) }
+                )
+                .testTag("file_more_${item.name}"),
+            contentAlignment = Alignment.Center
         ) {
-            Icon(
-                Icons.Filled.MoreVert,
+            Image(
+                painter = tokens.painters.morePainter,
                 contentDescription = "Actions for ${item.name}",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                colorFilter = tokens.painters.moreTintFilter,
+                modifier = Modifier.size(22.dp)
             )
         }
     }
@@ -930,66 +1079,190 @@ private fun FileListRow(
 private fun FileGridTile(
     item: FileItem,
     selected: Boolean,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-    onMoreClick: () -> Unit
+    tokens: FileGridVisualTokens,
+    isScrollingProvider: () -> Boolean,
+    onClick: (FileItem) -> Unit,
+    onToggleSelect: (FileItem) -> Unit,
+    onMoreClick: (FileItem) -> Unit
 ) {
-    Surface(
-        shape = GridTileShape,
-        color = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
-        },
-        border = BorderStroke(
-            width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-        ),
+    val bgColor = if (selected) tokens.selectedTileBg else tokens.tileBg
+    val borderColor = if (selected) tokens.selectedBorderColor else tokens.borderColor
+
+    val context = LocalContext.current
+    val thumbKey = if (item.supportsThumbnail) {
+        FileThumbnailEngine.cacheKey(item, tokens.thumbTargetPx)
+    } else null
+    var thumbBitmap by remember(thumbKey) {
+        mutableStateOf(thumbKey?.let { FileThumbnailEngine.getCached(it) })
+    }
+
+    if (thumbKey != null && thumbBitmap == null && !FileThumbnailEngine.isKnownMissing(thumbKey)) {
+        LaunchedEffect(thumbKey) {
+            if (isScrollingProvider()) {
+                snapshotFlow { isScrollingProvider() }.first { !it }
+                delay(30)
+            }
+            val loaded = FileThumbnailEngine.loadThumbnail(context, item, tokens.thumbTargetPx)
+            if (loaded != null) {
+                thumbBitmap = loaded
+            }
+        }
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
+            .height(152.dp)
             .clip(GridTileShape)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .background(bgColor, GridTileShape)
+            .border(if (selected) 1.5.dp else 1.dp, borderColor, GridTileShape)
+            .combinedClickable(
+                onClick = { onClick(item) },
+                onLongClick = { onToggleSelect(item) }
+            )
+            .padding(10.dp)
             .testTag("file_grid_${item.name}")
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
+        val loadedBmp = thumbBitmap
+        if (loadedBmp != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(74.dp)
+                    .clip(GridThumbShape)
             ) {
-                FileTypeBadge(category = item.category, selected = selected, size = 42.dp)
-                IconButton(
-                    onClick = onMoreClick,
-                    modifier = Modifier.size(32.dp)
+                Image(
+                    bitmap = loadedBmp,
+                    contentDescription = null,
+                    contentScale = if (item.category == FileCategory.APK) ContentScale.Fit else ContentScale.Crop,
+                    modifier = Modifier.matchParentSize()
+                )
+                if (item.category == FileCategory.VIDEO && !selected) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(5.dp)
+                            .size(20.dp)
+                            .background(GridVideoPlayBg, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = tokens.painters.playPainter,
+                            contentDescription = null,
+                            colorFilter = GridWhiteTint,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+                if (selected) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(GridSelectionScrim),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .background(tokens.primaryColor, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                painter = tokens.painters.checkPainter,
+                                contentDescription = null,
+                                colorFilter = tokens.painters.onPrimaryFilter,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(3.dp)
+                        .size(28.dp)
+                        .background(GridVideoPlayBg, CircleShape)
+                        .clickable(
+                            interactionSource = null,
+                            indication = null,
+                            onClick = { onMoreClick(item) }
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        Icons.Filled.MoreVert,
+                    Image(
+                        painter = tokens.painters.morePainter,
                         contentDescription = "Options for ${item.name}",
-                        modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        colorFilter = GridWhiteTint,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = item.name,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 2,
+        } else {
+            val catOrd = item.category.ordinal
+            val badgeBg = if (selected) tokens.primaryColor else tokens.painters.categoryBgColors[catOrd]
+            val badgePainter = if (selected) tokens.painters.checkPainter else tokens.painters.categoryPainters[catOrd]
+            val badgeTint = if (selected) tokens.painters.onPrimaryFilter else tokens.painters.categoryTintFilters[catOrd]
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(74.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(GridThumbShape)
+                        .background(badgeBg),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = badgePainter,
+                        contentDescription = null,
+                        colorFilter = badgeTint,
+                        modifier = Modifier.size(23.dp)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clickable(
+                            interactionSource = null,
+                            indication = null,
+                            onClick = { onMoreClick(item) }
+                        ),
+                    contentAlignment = Alignment.TopEnd
+                ) {
+                    Image(
+                        painter = tokens.painters.morePainter,
+                        contentDescription = "Options for ${item.name}",
+                        colorFilter = tokens.painters.moreTintFilter,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+
+        BasicText(
+            text = item.name,
+            style = tokens.titleStyle,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(top = 6.dp)
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            item.archiveFormat?.let { ArchiveFormatPill(it) }
+            BasicText(
+                text = item.formattedSize,
+                style = tokens.metaStyle,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.height(4.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                item.archiveFormat?.let { ArchiveFormatPill(it) }
-                Text(
-                    text = item.formattedSize,
-                    style = MonoSmallStyle,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
-            }
         }
     }
 }

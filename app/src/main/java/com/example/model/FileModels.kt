@@ -129,7 +129,8 @@ data class FileItem(
     val archiveFormat: ArchiveFormat? = null,
     val formattedSize: String = "",
     val formattedMeta: String = "",
-    val formattedCompactMeta: String = ""
+    val formattedCompactMeta: String = "",
+    val supportsThumbnail: Boolean = false
 ) {
     val isArchive: Boolean get() = !isDirectory && archiveFormat != null
     val isApk: Boolean get() = !isDirectory && extension.equals("apk", ignoreCase = true)
