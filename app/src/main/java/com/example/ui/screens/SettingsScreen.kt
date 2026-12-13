@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.UserPreferences
 import com.example.engine.RustEngineBridge
 import com.example.model.ThemeMode
@@ -236,6 +237,36 @@ fun SettingsScreen(
                             Text("Open System Storage Permission")
                         }
                     }
+                }
+            }
+
+            // Privacy & About (Publish Readiness)
+            item {
+                SettingsGroupCard(title = "Privacy & About") {
+                    Text(
+                        text = "100% Offline & Private",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Ferrox declares no internet permission, collects zero analytics or telemetry, and shows zero ads. All file and archive operations execute strictly on your device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · ${BuildConfig.APPLICATION_ID}",
+                        style = MonoSmallStyle,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Open-source engines: Zip4j (Apache 2.0), Apache Commons Compress (Apache 2.0), XZ for Java (Public Domain), Rust ferrox_core (MIT/Apache 2.0).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

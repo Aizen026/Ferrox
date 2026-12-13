@@ -388,6 +388,21 @@ class FerroxViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun openExternalArchiveUri(uri: Uri) {
+        launchOperation("Opening archive", indeterminate = true) {
+            val cached = FileSystemEngine.copyContentUriToCache(appContext, uri)
+            if (ArchiveFormat.detect(cached.name) != null) {
+                openArchiveBrowser(cached)
+            } else if (FileSystemEngine.isImagePreviewable(cached.name)) {
+                openImageViewer(cached)
+            } else if (FileSystemEngine.isTextPreviewable(cached.name)) {
+                openTextViewer(cached)
+            } else {
+                openHexViewer(cached)
+            }
+        }
+    }
+
     fun renameFile(item: FileItem, newName: String) {
         viewModelScope.launch {
             runCatching {

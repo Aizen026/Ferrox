@@ -70,20 +70,45 @@ import com.example.ui.screens.ArchivesHubScreen
 import com.example.ui.screens.FileBrowserScreen
 import com.example.ui.screens.FileViewerOverlay
 import com.example.ui.screens.PropertiesAndChecksumSheet
+import com.example.ui.screens.SafTreeBrowserScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StorageAnalyzerScreen
 import com.example.ui.theme.FerroxTheme
 import com.example.viewmodel.FerroxTab
 import com.example.viewmodel.FerroxViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 
 class MainActivity : ComponentActivity() {
+    private val incomingExternalUri = MutableStateFlow<Uri?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        captureIncomingIntent(intent)
         setContent {
             val viewModel: FerroxViewModel = viewModel()
+            val pendingUri by incomingExternalUri.collectAsStateWithLifecycle()
+            LaunchedEffect(pendingUri) {
+                pendingUri?.let { uri ->
+                    incomingExternalUri.value = null
+                    viewModel.openExternalArchiveUri(uri)
+                }
+            }
             FerroxRootApp(viewModel = viewModel)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        captureIncomingIntent(intent)
+    }
+
+    private fun captureIncomingIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_VIEW) {
+            intent.data?.let { uri ->
+                incomingExternalUri.value = uri
+            }
         }
     }
 }
@@ -113,6 +138,7 @@ fun FerroxRootApp(viewModel: FerroxViewModel) {
     var showNewFileDialog by remember { mutableStateOf(false) }
     var showBatchRenameDialog by remember { mutableStateOf(false) }
     var showSortSheet by remember { mutableStateOf(false) }
+    var activeSafTreeUri by remember { mutableStateOf<String?>(null) }
 
     // Refresh permission state when returning from Android System Settings
     DisposableEffect(lifecycleOwner) {
@@ -207,19 +233,19 @@ fun FerroxRootApp(viewModel: FerroxViewModel) {
         }
     }
 
-    // Back handling on main browser
+    // Back handling on main browser — disables itself at storage root so Android exits cleanly
+    val canGoUp = remember(uiState.currentDirPath) { viewModel.canNavigateUp() }
     BackHandler(
         enabled = uiState.activeViewer == null &&
             uiState.archiveBrowser == null &&
-            (uiState.isSelectionMode || uiState.isSearchActive || uiState.activeTab != FerroxTab.FILES || uiState.currentDirPath.isNotEmpty())
+            activeSafTreeUri == null &&
+            (uiState.isSelectionMode || uiState.isSearchActive || uiState.activeTab != FerroxTab.FILES || canGoUp)
     ) {
         when {
             uiState.isSelectionMode -> viewModel.clearSelection()
             uiState.isSearchActive -> viewModel.setSearchActive(false)
             uiState.activeTab != FerroxTab.FILES -> viewModel.selectTab(FerroxTab.FILES)
-            !viewModel.navigateUp() -> {
-                // Already at storage root; let system handle finish if pressed again
-            }
+            else -> viewModel.navigateUp()
         }
     }
 
@@ -244,6 +270,7 @@ fun FerroxRootApp(viewModel: FerroxViewModel) {
                             onToggleSelectionMode = { viewModel.toggleSelectionMode() },
                             onToggleItemSelection = viewModel::toggleItemSelection,
                             onSelectAll = viewModel::selectAllVisible,
+                            onInvertSelection = viewModel::invertSelection,
                             onClearSelection = viewModel::clearSelection,
                             onBatchRenameSelected = { showBatchRenameDialog = true },
                             onItemClick = { item ->
@@ -297,6 +324,7 @@ fun FerroxRootApp(viewModel: FerroxViewModel) {
                                 else fileActionTarget = item
                             },
                             onMountSafFolder = { mountTreeLauncher.launch(null) },
+                            onOpenSafFolder = { uriStr -> activeSafTreeUri = uriStr },
                             onRemoveSafFolder = viewModel::removeSafTreeUri,
                             modifier = contentModifier
                         )
@@ -376,6 +404,19 @@ fun FerroxRootApp(viewModel: FerroxViewModel) {
                         screenContent(Modifier.fillMaxSize().padding(innerPadding))
                     }
                 }
+            }
+
+            // Full-screen SAF Mounted Folder Browser overlay
+            activeSafTreeUri?.let { treeUri ->
+                SafTreeBrowserScreen(
+                    rootTreeUriString = treeUri,
+                    onImportDocument = { uri -> viewModel.importUri(uri) },
+                    onOpenArchiveUri = { uri ->
+                        activeSafTreeUri = null
+                        viewModel.openExternalArchiveUri(uri)
+                    },
+                    onClose = { activeSafTreeUri = null }
+                )
             }
 
             // Full-screen In-Archive Virtual Browser overlay

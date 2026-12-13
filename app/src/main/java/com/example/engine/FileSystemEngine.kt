@@ -491,6 +491,24 @@ object FileSystemEngine {
             target
         }
 
+    suspend fun copyContentUriToCache(context: Context, uri: Uri): File =
+        withContext(Dispatchers.IO) {
+            if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                val direct = File(uri.path!!)
+                if (direct.exists() && direct.canRead()) return@withContext direct
+            }
+            val cacheFolder = File(context.cacheDir, "external_archives").apply { mkdirs() }
+            val displayName = queryUriDisplayName(context, uri) ?: "archive_${System.currentTimeMillis()}.zip"
+            val safeName = sanitizeFileName(displayName)
+            val target = File(cacheFolder, safeName)
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(target).use { output ->
+                    input.copyTo(output, bufferSize = 64 * 1024)
+                }
+            } ?: throw IOException("Cannot read external archive URI.")
+            target
+        }
+
     private fun queryUriDisplayName(context: Context, uri: Uri): String? {
         return runCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->

@@ -3,6 +3,8 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,10 +26,12 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.WrapText
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,13 +50,17 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
@@ -66,6 +75,7 @@ import com.example.ui.theme.MonoBodyStyle
 import com.example.ui.theme.MonoSmallStyle
 import com.example.viewmodel.FileViewerState
 import com.example.viewmodel.PropertiesSheetState
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -79,6 +89,12 @@ fun FileViewerOverlay(
 
     when (viewer) {
         is FileViewerState.TextViewer -> {
+            var wordWrap by remember { mutableStateOf(true) }
+            var showLineNumbers by remember { mutableStateOf(true) }
+            val lineCount = remember(viewer.content) {
+                viewer.content.count { it == '\n' } + 1
+            }
+
             Scaffold(
                 topBar = {
                     TopAppBar(
@@ -102,7 +118,7 @@ fun FileViewerOverlay(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = viewer.subtitle + if (viewer.isTruncated) " (truncated)" else "",
+                                    text = "${viewer.subtitle} · $lineCount lines" + if (viewer.isTruncated) " (truncated)" else "",
                                     style = MonoSmallStyle,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -111,6 +127,28 @@ fun FileViewerOverlay(
                             }
                         },
                         actions = {
+                            IconButton(
+                                onClick = { showLineNumbers = !showLineNumbers },
+                                modifier = Modifier.testTag("viewer_line_numbers_toggle")
+                            ) {
+                                Icon(
+                                    Icons.Filled.FormatListNumbered,
+                                    contentDescription = "Toggle line numbers",
+                                    tint = if (showLineNumbers) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(
+                                onClick = { wordWrap = !wordWrap },
+                                modifier = Modifier.testTag("viewer_word_wrap_toggle")
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.WrapText,
+                                    contentDescription = "Toggle word wrap",
+                                    tint = if (wordWrap) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             if (viewer.isEditable) {
                                 IconButton(
                                     onClick = onSaveText,
@@ -130,36 +168,62 @@ fun FileViewerOverlay(
                 }
             ) { innerPadding ->
                 val vScroll = rememberScrollState()
-                Box(
+                val hScroll = rememberScrollState()
+                val gutterText = remember(lineCount) {
+                    (1..lineCount).joinToString("\n") { it.toString().padStart(3, ' ') }
+                }
+
+                Row(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
+                        .imePadding()
                         .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                         .verticalScroll(vScroll)
-                        .padding(16.dp)
+                        .padding(horizontal = 12.dp, vertical = 14.dp)
                 ) {
-                    if (viewer.isEditable) {
-                        BasicTextField(
-                            value = viewer.content,
-                            onValueChange = onUpdateText,
-                            textStyle = MonoBodyStyle.copy(color = MaterialTheme.colorScheme.onSurface),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("text_editor_field")
-                        )
-                    } else {
+                    if (showLineNumbers) {
                         Text(
-                            text = viewer.content.ifEmpty { "(Empty file)" },
+                            text = gutterText,
                             style = MonoBodyStyle,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
+                            modifier = Modifier.padding(end = 12.dp)
                         )
+                    }
+                    val contentModifier = if (wordWrap) {
+                        Modifier.weight(1f)
+                    } else {
+                        Modifier
+                            .weight(1f)
+                            .horizontalScroll(hScroll)
+                    }
+                    Box(modifier = contentModifier) {
+                        if (viewer.isEditable) {
+                            BasicTextField(
+                                value = viewer.content,
+                                onValueChange = onUpdateText,
+                                textStyle = MonoBodyStyle.copy(color = MaterialTheme.colorScheme.onSurface),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("text_editor_field")
+                            )
+                        } else {
+                            Text(
+                                text = viewer.content.ifEmpty { "(Empty file)" },
+                                style = MonoBodyStyle,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
                 }
             }
         }
 
         is FileViewerState.ImageViewer -> {
+            var scale by remember { mutableFloatStateOf(1f) }
+            var offset by remember { mutableStateOf(Offset.Zero) }
+
             Scaffold(
                 containerColor = Color(0xFF0A0B0E),
                 topBar = {
@@ -191,6 +255,22 @@ fun FileViewerOverlay(
                                     color = Color(0xFFB4B8C4)
                                 )
                             }
+                        },
+                        actions = {
+                            if (scale > 1.01f) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Color(0x44FFFFFF),
+                                    modifier = Modifier.padding(end = 12.dp)
+                                ) {
+                                    Text(
+                                        text = String.format(Locale.US, "%.1f×", scale),
+                                        style = MonoSmallStyle,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
                         }
                     )
                 }
@@ -198,7 +278,26 @@ fun FileViewerOverlay(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding),
+                        .padding(innerPadding)
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    if (scale > 1.05f) {
+                                        scale = 1f
+                                        offset = Offset.Zero
+                                    } else {
+                                        scale = 2.5f
+                                    }
+                                }
+                            )
+                        }
+                        .pointerInput(Unit) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                                scale = nextScale
+                                offset = if (nextScale > 1.01f) offset + pan else Offset.Zero
+                            }
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     AsyncImage(
@@ -208,6 +307,12 @@ fun FileViewerOverlay(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(12.dp)
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = offset.x
+                                translationY = offset.y
+                            }
                     )
                 }
             }
@@ -332,8 +437,9 @@ fun PropertiesAndChecksumSheet(
                     PropertyRow("Path", state.item.path)
                     PropertyRow(
                         "Size",
-                        if (state.item.isDirectory) "${state.item.childCount} items"
-                        else "${FileSystemEngine.formatBytes(state.item.sizeBytes)} (${state.item.sizeBytes} B)"
+                        if (state.item.isDirectory) {
+                            if (state.item.childCount >= 0) "${state.item.childCount} items" else "Calculating…"
+                        } else "${FileSystemEngine.formatBytes(state.item.sizeBytes)} (${state.item.sizeBytes} B)"
                     )
                     PropertyRow("Modified", FileSystemEngine.formatTimestamp(state.item.lastModified))
                     PropertyRow("Permissions", state.item.permissions)
@@ -408,7 +514,6 @@ fun PropertiesAndChecksumSheet(
                             onCopyText("SHA-256", hashes.sha256)
                         }
 
-                        // Hash verifier
                         OutlinedTextField(
                             value = expectedHash,
                             onValueChange = { expectedHash = it },

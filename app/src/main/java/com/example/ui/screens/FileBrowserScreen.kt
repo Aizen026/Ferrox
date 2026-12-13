@@ -66,6 +66,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -99,6 +101,7 @@ fun FileBrowserScreen(
     onToggleSelectionMode: () -> Unit,
     onToggleItemSelection: (String) -> Unit,
     onSelectAll: () -> Unit,
+    onInvertSelection: () -> Unit,
     onClearSelection: () -> Unit,
     onBatchRenameSelected: () -> Unit,
     onItemClick: (FileItem) -> Unit,
@@ -118,7 +121,11 @@ fun FileBrowserScreen(
     modifier: Modifier = Modifier
 ) {
     var showFabMenu by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
     val displayedItems = if (uiState.isSearchActive) uiState.searchResults else uiState.files
+    val folderCount = remember(displayedItems) { displayedItems.count { it.isDirectory } }
+    val fileCount = remember(displayedItems) { displayedItems.count { !it.isDirectory } }
+    val totalFileBytes = remember(displayedItems) { displayedItems.sumOf { it.sizeBytes } }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -148,8 +155,14 @@ fun FileBrowserScreen(
                                 onClick = onBatchRenameSelected,
                                 modifier = Modifier.testTag("batch_rename_button")
                             ) {
-                                Text("Batch Rename")
+                                Text("Rename")
                             }
+                        }
+                        TextButton(
+                            onClick = onInvertSelection,
+                            modifier = Modifier.testTag("invert_selection_button")
+                        ) {
+                            Text("Invert")
                         }
                         TextButton(onClick = onSelectAll) {
                             Text("All")
@@ -400,14 +413,34 @@ fun FileBrowserScreen(
                                         if (uiState.isSelectionMode) onToggleItemSelection(item.path)
                                         else onItemClick(item)
                                     },
-                                    onIconClick = { onToggleItemSelection(item.path) },
-                                    onLongClick = { onToggleItemSelection(item.path) },
+                                    onIconClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onToggleItemSelection(item.path)
+                                    },
+                                    onLongClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onToggleItemSelection(item.path)
+                                    },
                                     onMoreClick = { onItemMoreClick(item) }
                                 )
                                 HorizontalDivider(
                                     modifier = Modifier.padding(start = 74.dp, end = 16.dp),
                                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                                 )
+                            }
+                            item(key = "__dir_summary_footer__") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 18.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "$folderCount folder${if (folderCount == 1) "" else "s"} · $fileCount file${if (fileCount == 1) "" else "s"} · ${FileSystemEngine.formatBytes(totalFileBytes)}",
+                                        style = MonoSmallStyle,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                                    )
+                                }
                             }
                         }
                     }

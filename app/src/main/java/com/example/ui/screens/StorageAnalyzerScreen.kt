@@ -68,6 +68,7 @@ fun StorageAnalyzerScreen(
     onNavigateToPath: (String) -> Unit,
     onOpenLargeFile: (FileItem) -> Unit,
     onMountSafFolder: () -> Unit,
+    onOpenSafFolder: (String) -> Unit,
     onRemoveSafFolder: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -268,7 +269,11 @@ fun StorageAnalyzerScreen(
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.fillMaxWidth()
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenSafFolder(uriStr) }
+                                .testTag("open_saf_tree_card")
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -276,13 +281,19 @@ fun StorageAnalyzerScreen(
                             ) {
                                 Icon(Icons.Filled.FolderSpecial, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
                                 Spacer(Modifier.width(12.dp))
-                                Text(
-                                    text = uriStr.substringAfterLast("%2F").substringAfterLast("/"),
-                                    style = MonoSmallStyle,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = uriStr.substringAfterLast("%2F").substringAfterLast("/"),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "Tap to browse SAF folder",
+                                        style = MonoSmallStyle,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                                 IconButton(onClick = { onRemoveSafFolder(uriStr) }) {
                                     Icon(Icons.Filled.DeleteOutline, contentDescription = "Unmount SAF folder")
                                 }
