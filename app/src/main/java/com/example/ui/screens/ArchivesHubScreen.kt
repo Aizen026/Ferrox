@@ -49,7 +49,7 @@ import com.example.engine.FileSystemEngine
 import com.example.model.ArchiveFormat
 import com.example.model.FileItem
 import com.example.ui.components.ArchiveFormatPill
-import com.example.ui.components.FileTypeBadge
+import com.example.ui.components.FileThumbnailBadge
 import com.example.ui.theme.MonoSmallStyle
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -190,7 +190,7 @@ fun ArchivesHubScreen(
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    FileTypeBadge(category = item.category, size = 44.dp)
+                                    FileThumbnailBadge(item = item, size = 44.dp)
                                     Spacer(Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {

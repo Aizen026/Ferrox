@@ -69,10 +69,12 @@ import com.example.model.ApkInspectionInfo
 import com.example.model.CleanerScanResult
 import com.example.model.DuplicateGroup
 import com.example.model.FileCategory
+import com.example.model.FileItem
 import com.example.model.LanServerState
 import com.example.model.TrashItem
-import com.example.ui.components.FileTypeBadge
+import com.example.ui.components.FileThumbnailBadge
 import com.example.ui.theme.MonoSmallStyle
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -98,7 +100,19 @@ fun ApkInspectorSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                FileTypeBadge(category = FileCategory.APK, size = 50.dp)
+                val apkItem = remember(info.filePath, info.fileSize) {
+                    FileItem(
+                        path = info.filePath,
+                        name = info.fileName,
+                        isDirectory = false,
+                        sizeBytes = info.fileSize,
+                        lastModified = 0L,
+                        extension = "apk",
+                        category = FileCategory.APK,
+                        supportsThumbnail = true
+                    )
+                }
+                FileThumbnailBadge(item = apkItem, size = 50.dp)
                 Spacer(Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(info.appLabel, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -281,10 +295,31 @@ fun TrashManagerScreen(
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                FileTypeBadge(
-                                    category = if (item.isDirectory) FileCategory.FOLDER else FileCategory.OTHER,
-                                    size = 40.dp
-                                )
+                                val trashFileItem = remember(item.id, item.trashedFilePath) {
+                                    val trashedFile = File(item.trashedFilePath)
+                                    val origExt = item.originalName.substringAfterLast('.', "").lowercase()
+                                        .takeIf { item.originalName.contains('.') }.orEmpty()
+                                    val cat = if (item.isDirectory) FileCategory.FOLDER
+                                    else FileSystemEngine.classifyFile(File(item.originalName))
+                                    val canThumb = !item.isDirectory && (
+                                        (cat == FileCategory.IMAGE && origExt != "svg") ||
+                                            cat == FileCategory.VIDEO ||
+                                            cat == FileCategory.AUDIO ||
+                                            cat == FileCategory.APK ||
+                                            origExt == "pdf"
+                                        )
+                                    FileItem(
+                                        path = trashedFile.absolutePath,
+                                        name = item.originalName,
+                                        isDirectory = item.isDirectory,
+                                        sizeBytes = item.sizeBytes,
+                                        lastModified = item.deletedAtMillis,
+                                        extension = origExt,
+                                        category = cat,
+                                        supportsThumbnail = canThumb
+                                    )
+                                }
+                                FileThumbnailBadge(item = trashFileItem, size = 42.dp)
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -505,18 +540,23 @@ fun CleanerScreen(
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = "${group.files.size} identical copies · ${FileSystemEngine.formatBytes(group.sizeBytes)} each",
-                                        style = MaterialTheme.typography.titleSmall
-                                    )
-                                    Text(
-                                        text = "Save ${FileSystemEngine.formatBytes(group.reclaimableBytes)}",
-                                        style = MonoSmallStyle.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
+                                    group.files.firstOrNull()?.let { sample ->
+                                        FileThumbnailBadge(item = sample, size = 42.dp)
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${group.files.size} identical copies · ${FileSystemEngine.formatBytes(group.sizeBytes)} each",
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                        Text(
+                                            text = "Save ${FileSystemEngine.formatBytes(group.reclaimableBytes)}",
+                                            style = MonoSmallStyle.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
                                 Text(
                                     text = "SHA-256: ${group.sha256.take(16)}…",

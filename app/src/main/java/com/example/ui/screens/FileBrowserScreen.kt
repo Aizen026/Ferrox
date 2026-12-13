@@ -708,7 +708,6 @@ private fun BrowserPaneSurface(
         val startPad = if (compact) 12.dp else 16.dp
         val textStartPad = if (compact) 10.dp else 14.dp
         val divStartDp = if (compact) 60.dp else 74.dp
-        val thumbPx = with(density) { badgeSize.roundToPx() }.coerceIn(72, 128)
         FileRowVisualTokens(
             rowHeight = if (compact) 54.dp else 66.dp,
             badgeSize = badgeSize,
@@ -724,12 +723,12 @@ private fun BrowserPaneSurface(
                 color = colorScheme.onSurface
             ),
             metaStyle = MonoSmallStyle.copy(color = colorScheme.onSurfaceVariant),
-            thumbTargetPx = thumbPx,
+            thumbTargetPx = FileThumbnailEngine.LIST_THUMB_PX,
             painters = prebuiltPainters
         )
     }
 
-    val gridTokens = remember(colorScheme, typography, density, prebuiltPainters) {
+    val gridTokens = remember(colorScheme, typography, prebuiltPainters) {
         FileGridVisualTokens(
             tileBg = colorScheme.surfaceContainerLow,
             selectedTileBg = colorScheme.primaryContainer.copy(alpha = 0.45f),
@@ -738,7 +737,7 @@ private fun BrowserPaneSurface(
             primaryColor = colorScheme.primary,
             titleStyle = typography.titleSmall.copy(color = colorScheme.onSurface),
             metaStyle = MonoSmallStyle.copy(color = colorScheme.onSurfaceVariant),
-            thumbTargetPx = with(density) { 112.dp.roundToPx() }.coerceIn(128, 220),
+            thumbTargetPx = FileThumbnailEngine.GRID_THUMB_PX,
             painters = prebuiltPainters
         )
     }
@@ -1099,8 +1098,7 @@ private fun FileGridTile(
     if (thumbKey != null && thumbBitmap == null && !FileThumbnailEngine.isKnownMissing(thumbKey)) {
         LaunchedEffect(thumbKey) {
             if (isScrollingProvider()) {
-                snapshotFlow { isScrollingProvider() }.first { !it }
-                delay(30)
+                delay(20)
             }
             val loaded = FileThumbnailEngine.loadThumbnail(context, item, tokens.thumbTargetPx)
             if (loaded != null) {

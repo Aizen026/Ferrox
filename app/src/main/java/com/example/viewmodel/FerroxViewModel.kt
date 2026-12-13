@@ -10,6 +10,7 @@ import com.example.engine.ArchiveEngine
 import com.example.engine.ArchivePasswordRequiredException
 import com.example.engine.CleanerEngine
 import com.example.engine.FileSystemEngine
+import com.example.engine.FileThumbnailEngine
 import com.example.engine.LanFileServer
 import com.example.engine.TrashManager
 import com.example.model.AccentPalette
@@ -372,6 +373,12 @@ class FerroxViewModel(application: Application) : AndroidViewModel(application) 
                         it.copy(files = items, isLoadingFiles = false, canNavigateUp = canUp)
                     } else it
                 }
+                val thumbPx = if (_uiState.value.preferences.viewMode == ViewMode.GRID) {
+                    FileThumbnailEngine.GRID_THUMB_PX
+                } else {
+                    FileThumbnailEngine.LIST_THUMB_PX
+                }
+                FileThumbnailEngine.prefetchFirstItems(appContext, items, targetPx = thumbPx)
             }
         }
     }
@@ -1321,6 +1328,9 @@ class FerroxViewModel(application: Application) : AndroidViewModel(application) 
             val label = if (hasAccess) "Internal Storage" else "Ferrox Workspace"
             val summary = runCatching { FileSystemEngine.analyzeStorage(rootDir, label) }.getOrNull()
             _uiState.update { it.copy(storageSummary = summary, isAnalyzingStorage = false) }
+            summary?.largeFiles?.let { large ->
+                FileThumbnailEngine.prefetchFirstItems(appContext, large, targetPx = FileThumbnailEngine.LIST_THUMB_PX)
+            }
         }
     }
 

@@ -275,8 +275,7 @@ fun FileThumbnailOrBadge(
     if (bitmap == null && !FileThumbnailEngine.isKnownMissing(key)) {
         LaunchedEffect(key) {
             if (isScrollingProvider()) {
-                snapshotFlow { isScrollingProvider() }.first { !it }
-                delay(30)
+                delay(20)
             }
             val loaded = FileThumbnailEngine.loadThumbnail(context, item, targetPx)
             if (loaded != null) {
@@ -358,6 +357,72 @@ fun FileThumbnailOrBadge(
                 modifier = Modifier.size(size * 0.52f)
             )
         }
+    }
+}
+
+/**
+ * Convenience thumbnail-first badge for secondary screens (Storage menu, Archives Hub,
+ * Recycle Bin, Duplicate Cleaner, Action Sheets) using the shared canonical RAM + disk cache.
+ */
+@Composable
+fun FileThumbnailBadge(
+    item: FileItem,
+    size: Dp = 44.dp,
+    selected: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    if (!item.supportsThumbnail) {
+        FileTypeBadge(category = item.category, selected = selected, size = size, modifier = modifier)
+        return
+    }
+    val context = LocalContext.current
+    val key = FileThumbnailEngine.cacheKey(item, FileThumbnailEngine.LIST_THUMB_PX)
+    var bitmap by remember(key) { mutableStateOf(FileThumbnailEngine.getCached(key)) }
+
+    if (bitmap == null && !FileThumbnailEngine.isKnownMissing(key)) {
+        LaunchedEffect(key) {
+            val loaded = FileThumbnailEngine.loadThumbnail(context, item, FileThumbnailEngine.LIST_THUMB_PX)
+            if (loaded != null) {
+                bitmap = loaded
+            }
+        }
+    }
+
+    val loadedBmp = bitmap
+    if (loadedBmp != null) {
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(FileBadgeShape)
+                .border(0.5.dp, ThumbBorderColor, FileBadgeShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                bitmap = loadedBmp,
+                contentDescription = null,
+                contentScale = if (item.category == FileCategory.APK) ContentScale.Fit else ContentScale.Crop,
+                modifier = Modifier.matchParentSize()
+            )
+            if (item.category == FileCategory.VIDEO && !selected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(3.dp)
+                        .size(16.dp)
+                        .background(VideoPlayPillBg, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(11.dp)
+                    )
+                }
+            }
+        }
+    } else {
+        FileTypeBadge(category = item.category, selected = selected, size = size, modifier = modifier)
     }
 }
 

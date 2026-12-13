@@ -54,7 +54,7 @@ import androidx.compose.ui.unit.dp
 import com.example.engine.FileSystemEngine
 import com.example.model.FileItem
 import com.example.model.StorageSummary
-import com.example.ui.components.FileTypeBadge
+import com.example.ui.components.FileThumbnailBadge
 import com.example.ui.components.categoryAccentColor
 import com.example.ui.theme.MonoSmallStyle
 import java.io.File
@@ -363,7 +363,7 @@ fun StorageAnalyzerScreen(
                                 modifier = Modifier.padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                FileTypeBadge(category = item.category, size = 40.dp)
+                                FileThumbnailBadge(item = item, size = 42.dp)
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(

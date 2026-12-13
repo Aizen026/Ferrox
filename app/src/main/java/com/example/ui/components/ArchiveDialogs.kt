@@ -122,7 +122,7 @@ fun ArchiveActionsSheet(
                 .padding(bottom = 28.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                FileTypeBadge(category = item.category, size = 46.dp)
+                FileThumbnailBadge(item = item, size = 46.dp)
                 Spacer(Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -275,7 +275,7 @@ fun FileActionsSheet(
                 .padding(bottom = 28.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                FileTypeBadge(category = item.category, size = 44.dp)
+                FileThumbnailBadge(item = item, size = 44.dp)
                 Spacer(Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
